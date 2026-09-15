@@ -1,0 +1,477 @@
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  protocol,
+  shell
+} from 'electron'
+import { execFile } from 'child_process'
+import { access } from 'fs/promises'
+import { constants as fsConstants } from 'fs'
+import { join, normalize } from 'path'
+import sharp from 'sharp'
+import { runScan } from './scanner'
+import { applyOrganizePlan, buildOrganizePlan } from './organizer'
+import { runCleanupScan } from './cleanupScan'
+import { appendActivity, clearActivity, listActivity, fileSizeSafe, patchLatestTrash } from './activity'
+import { makePreviewJpeg, makeThumbnailJpeg } from './thumbnails'
+import type {
+  ActivityInput,
+  CleanupOptions,
+  OrganizeOptions,
+  OrganizePlanItem,
+  ScanOptions
+} from '../shared/types'
+
+async function assertReadable(filePath: string): Promise<string> {
+  const normalized = normalize(filePath)
+  await access(normalized, fsConstants.R_OK)
+  return normalized
+}
+
+function revealInExplorer(filePath: string): void {
+  if (process.platform === 'win32') {
+    // explorer requires "/select,C:\path\file.jpg" as a single argument
+    execFile('explorer.exe', [`/select,${filePath}`], () => undefined)
+    return
+  }
+  shell.showItemInFolder(filePath)
+}
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'local-image',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      bypassCSP: true,
+      stream: true
+    }
+  }
+])
+
+let mainWindow: BrowserWindow | null = null
+let scanAbort = false
+/** Synchronous lock - claimed before any await so overlapping IPC cannot race. */
+let scanRunning = false
+
+function createWindow(): void {
+  mainWindow = new BrowserWindow({
+    width: 1440,
+    height: 920,
+    minWidth: 1100,
+    minHeight: 700,
+    title: 'Photo Dupe Cleaner',
+    backgroundColor: '#eef1f5',
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false
+    }
+  })
+
+  if (process.env.ELECTRON_RENDERER_URL) {
+    mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL)
+  } else {
+    mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
+  }
+}
+
+app.whenReady().then(() => {
+  protocol.handle('local-image', async (request) => {
+    try {
+      const url = new URL(request.url)
+      const raw = url.searchParams.get('p')
+      if (!raw) return new Response('Missing path', { status: 400 })
+      const filePath = await assertReadable(decodeURIComponent(raw))
+      const data = await makeThumbnailJpeg(filePath, { width: 960, height: 960, focus: 'contain' })
+      if (data) {
+        return new Response(new Uint8Array(data), {
+          headers: { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-store' }
+        })
+      }
+      // Fallback: serve original bytes for formats Chromium can show (jpg/png/…)
+      const ext = filePath.split('.').pop()?.toLowerCase() ?? ''
+      const types: Record<string, string> = {
+        jpg: 'image/jpeg',
+        jpeg: 'image/jpeg',
+        png: 'image/png',
+        gif: 'image/gif',
+        webp: 'image/webp',
+        bmp: 'image/bmp'
+      }
+      const mime = types[ext]
+      if (!mime) return new Response('Not found', { status: 404 })
+      const { readFile } = await import('fs/promises')
+      const file = await readFile(filePath)
+      return new Response(new Uint8Array(file), {
+        headers: { 'Content-Type': mime, 'Cache-Control': 'no-store' }
+      })
+    } catch {
+      return new Response('Not found', { status: 404 })
+    }
+  })
+
+  createWindow()
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+  })
+})
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit()
+})
+
+ipcMain.handle('select-folders', async () => {
+  const result = await dialog.showOpenDialog(mainWindow!, {
+    title: 'Choose folders',
+    properties: ['openDirectory', 'multiSelections']
+  })
+  return result.canceled ? [] : result.filePaths
+})
+
+ipcMain.handle('select-destination', async () => {
+  const result = await dialog.showOpenDialog(mainWindow!, {
+    title: 'Choose where to save organized photos',
+    properties: ['openDirectory', 'createDirectory']
+  })
+  return result.canceled ? null : result.filePaths[0] ?? null
+})
+
+ipcMain.handle('build-organize-plan', async (_event, options: OrganizeOptions) => {
+  if (scanRunning) {
+    throw new Error('Wait for the duplicate scan to finish before planning folders.')
+  }
+  return buildOrganizePlan(options, (progress) => {
+    mainWindow?.webContents.send('organize-progress', progress)
+  })
+})
+
+ipcMain.handle(
+  'apply-organize-plan',
+  async (_event, payload: { items: OrganizePlanItem[]; mode: 'copy' | 'move' }) => {
+    const result = await applyOrganizePlan(payload.items, payload.mode, (progress) => {
+      mainWindow?.webContents.send('organize-progress', progress)
+    })
+    const succeeded = payload.mode === 'copy' ? result.copied : result.moved
+    await appendActivity({
+      kind: 'organize',
+      mode: payload.mode,
+      attempted: payload.items.length,
+      succeeded,
+      failed: result.skipped,
+      destination: payload.items[0]?.destPath
+        ? payload.items[0].destPath.split(/[/\\]/).slice(0, -1).join('\\')
+        : '(destination)'
+    })
+    mainWindow?.webContents.send('activity-updated')
+    return result
+  }
+)
+
+ipcMain.handle('start-scan', async (_event, options: ScanOptions) => {
+  if (scanRunning) {
+    throw new Error(
+      'A scan is already running. Wait for it to finish - starting again goes back to zero and mixes up the progress bar.'
+    )
+  }
+  scanRunning = true
+  scanAbort = false
+  try {
+    const result = await runScan(
+      options,
+      (progress) => {
+        mainWindow?.webContents.send('scan-progress', progress)
+      },
+      () => scanAbort
+    )
+
+    if (result.paused) {
+      try {
+        const { saveLastScanResults } = await import('./lastScanResults')
+        await saveLastScanResults({
+          updatedAt: new Date().toISOString(),
+          folders: options.folders,
+          status: 'paused',
+          filesScanned: result.stats.filesScanned,
+          groupsFound: result.stats.groups,
+          duplicateFiles: result.stats.duplicateFiles,
+          wastedBytes: result.stats.wastedBytes,
+          groups: result.groups
+        })
+      } catch {
+        /* non-fatal */
+      }
+      mainWindow?.webContents.send('activity-updated')
+      return result
+    }
+
+    const { clearScanCheckpoint } = await import('./scanCheckpoint')
+    await clearScanCheckpoint()
+
+    try {
+      const { saveLastScanResults } = await import('./lastScanResults')
+      await saveLastScanResults({
+        updatedAt: new Date().toISOString(),
+        folders: options.folders,
+        status: 'complete',
+        filesScanned: result.stats.filesScanned,
+        groupsFound: result.stats.groups,
+        duplicateFiles: result.stats.duplicateFiles,
+        wastedBytes: result.stats.wastedBytes,
+        groups: result.groups
+      })
+    } catch {
+      /* non-fatal but important - log nothing */
+    }
+
+    await appendActivity({
+      kind: 'scan',
+      folders: options.folders,
+      filesScanned: result.stats.filesScanned,
+      groupsFound: result.stats.groups,
+      duplicateFiles: result.stats.duplicateFiles,
+      reclaimableBytes: result.stats.wastedBytes,
+      durationMs: result.stats.durationMs
+    })
+    mainWindow?.webContents.send('activity-updated')
+    return result
+  } finally {
+    scanRunning = false
+    scanAbort = false
+  }
+})
+
+ipcMain.handle('pause-scan', () => {
+  if (!scanRunning) return { ok: false, message: 'No scan is running.' }
+  scanAbort = true
+  return { ok: true, message: 'Pausing… saving fingerprints and checkpoint.' }
+})
+
+ipcMain.handle('force-reset-scan', async () => {
+  scanAbort = true
+  scanRunning = false
+  return { ok: true, message: 'Scan unlocked. You can Resume or Reset.' }
+})
+
+ipcMain.handle('is-scan-running', () => scanRunning)
+
+ipcMain.handle('get-scan-checkpoint', async () => {
+  const { loadScanCheckpoint } = await import('./scanCheckpoint')
+  return loadScanCheckpoint()
+})
+
+ipcMain.handle('clear-scan-checkpoint', async () => {
+  const { clearScanCheckpoint } = await import('./scanCheckpoint')
+  await clearScanCheckpoint()
+  return { ok: true }
+})
+
+ipcMain.handle('get-last-scan-results', async () => {
+  const { loadLastScanResults } = await import('./lastScanResults')
+  return loadLastScanResults()
+})
+
+ipcMain.handle('save-last-scan-results', async (_event, data) => {
+  const { saveLastScanResults } = await import('./lastScanResults')
+  await saveLastScanResults(data)
+  return { ok: true }
+})
+
+ipcMain.handle('clear-last-scan-results', async () => {
+  const { clearLastScanResults } = await import('./lastScanResults')
+  await clearLastScanResults()
+  return { ok: true }
+})
+
+ipcMain.handle('start-cleanup-scan', async (_event, options: CleanupOptions) => {
+  return runCleanupScan(options, (progress) => {
+    mainWindow?.webContents.send('cleanup-progress', progress)
+  })
+})
+
+ipcMain.handle('list-activity', async () => listActivity())
+
+ipcMain.handle('record-activity', async (_event, event: ActivityInput) => {
+  const data = await appendActivity(event)
+  mainWindow?.webContents.send('activity-updated')
+  return data
+})
+
+ipcMain.handle(
+  'patch-latest-trash',
+  async (
+    _event,
+    patch: {
+      groupsRemaining: number
+      duplicateFilesRemaining: number
+      reclaimableBytesRemaining: number
+    }
+  ) => {
+    const data = await patchLatestTrash(patch)
+    mainWindow?.webContents.send('activity-updated')
+    return data
+  }
+)
+
+ipcMain.handle('clear-activity', async () => clearActivity())
+
+ipcMain.handle('show-in-folder', async (_event, filePath: string) => {
+  const normalized = await assertReadable(filePath)
+  revealInExplorer(normalized)
+  return { ok: true, path: normalized }
+})
+
+ipcMain.handle('open-path', async (_event, filePath: string) => {
+  const normalized = await assertReadable(filePath)
+  const error = await shell.openPath(normalized)
+  if (error) throw new Error(error)
+  return { ok: true, path: normalized }
+})
+
+ipcMain.handle('delete-to-trash', async (_event, paths: string[]) => {
+  const deleted: string[] = []
+  const failed: { path: string; error: string }[] = []
+  const total = paths.length
+  let bytes = 0
+  for (let i = 0; i < paths.length; i++) {
+    const filePath = paths[i]
+    const size = await fileSizeSafe(filePath)
+    try {
+      await shell.trashItem(filePath)
+      deleted.push(filePath)
+      bytes += size
+      mainWindow?.webContents.send('delete-progress', {
+        done: i + 1,
+        total,
+        deleted: deleted.length,
+        failed: failed.length,
+        lastPath: filePath,
+        lastDeleted: filePath
+      })
+    } catch (error) {
+      failed.push({
+        path: filePath,
+        error: error instanceof Error ? error.message : String(error)
+      })
+      if ((i + 1) % 5 === 0 || i + 1 === total) {
+        mainWindow?.webContents.send('delete-progress', {
+          done: i + 1,
+          total,
+          deleted: deleted.length,
+          failed: failed.length,
+          lastPath: filePath
+        })
+      }
+    }
+  }
+
+  // Always persist from main so history isn't lost if the UI reloads mid-cleanup
+  if (total > 0) {
+    await appendActivity({
+      kind: 'trash',
+      attempted: total,
+      succeeded: deleted.length,
+      failed: failed.length,
+      bytes,
+      groupsRemaining: 0,
+      duplicateFilesRemaining: 0,
+      reclaimableBytesRemaining: 0
+    })
+    mainWindow?.webContents.send('activity-updated')
+  }
+
+  return { deleted, failed }
+})
+
+ipcMain.handle('to-local-image-url', (_event, filePath: string) => {
+  return `local-image://thumb/?p=${encodeURIComponent(normalize(filePath))}`
+})
+
+ipcMain.handle(
+  'thumbnail-data-url',
+  async (
+    _event,
+    filePath: string,
+    opts?: { width?: number; height?: number; focus?: 'contain' | 'center' }
+  ) => {
+    try {
+      const normalized = await assertReadable(filePath)
+      const data = await makeThumbnailJpeg(normalized, opts)
+      if (!data) return null
+      return `data:image/jpeg;base64,${data.toString('base64')}`
+    } catch {
+      return null
+    }
+  }
+)
+
+ipcMain.handle(
+  'preview-data-url',
+  async (_event, filePath: string, maxEdge = 1600) => {
+    try {
+      const normalized = await assertReadable(filePath)
+      const data = await makePreviewJpeg(normalized, maxEdge)
+      if (!data) return null
+      return `data:image/jpeg;base64,${data.toString('base64')}`
+    } catch {
+      return null
+    }
+  }
+)
+
+ipcMain.handle('diff-data-url', async (_event, pathA: string, pathB: string) => {
+  try {
+    const aPath = await assertReadable(pathA)
+    const bPath = await assertReadable(pathB)
+    const edge = 900
+    const { data: rawA, info } = await sharp(aPath, { failOn: 'none', animated: false })
+      .rotate()
+      .resize({ width: edge, height: edge, fit: 'inside' })
+      .ensureAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true })
+
+    const rawB = await sharp(bPath, { failOn: 'none', animated: false })
+      .rotate()
+      .resize({ width: info.width, height: info.height, fit: 'fill' })
+      .ensureAlpha()
+      .raw()
+      .toBuffer()
+
+    const out = Buffer.alloc(rawA.length)
+    let changed = 0
+    for (let i = 0; i < rawA.length; i += 4) {
+      const dr = Math.abs(rawA[i] - rawB[i])
+      const dg = Math.abs(rawA[i + 1] - rawB[i + 1])
+      const db = Math.abs(rawA[i + 2] - rawB[i + 2])
+      const delta = Math.min(255, (dr + dg + db) * 2)
+      if (delta > 18) changed++
+      // Grey base + magenta hotspots where pixels differ
+      const base = Math.round((rawA[i] + rawA[i + 1] + rawA[i + 2]) / 3)
+      out[i] = Math.min(255, base + delta)
+      out[i + 1] = Math.max(0, base - Math.round(delta * 0.55))
+      out[i + 2] = Math.min(255, base + Math.round(delta * 0.85))
+      out[i + 3] = 255
+    }
+
+    const pixels = info.width * info.height
+    const changePct = Math.round((changed / Math.max(1, pixels)) * 1000) / 10
+    const jpeg = await sharp(out, {
+      raw: { width: info.width, height: info.height, channels: 4 }
+    })
+      .jpeg({ quality: 85 })
+      .toBuffer()
+
+    return {
+      dataUrl: `data:image/jpeg;base64,${jpeg.toString('base64')}`,
+      changePct
+    }
+  } catch {
+    return null
+  }
+})
