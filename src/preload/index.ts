@@ -1,0 +1,134 @@
+import { contextBridge, ipcRenderer } from 'electron'
+import type {
+  ActivityEvent,
+  ActivityInput,
+  ActivitySummary,
+  CleanupOptions,
+  CleanupProgress,
+  CleanupResult,
+  OrganizeOptions,
+  OrganizePlanItem,
+  OrganizePlanResult,
+  OrganizeProgress,
+  OrganizeResult,
+  DeleteProgress,
+  ScanOptions,
+  ScanProgress,
+  ScanResult
+} from '../shared/types'
+
+const api = {
+  selectFolders: (): Promise<string[]> => ipcRenderer.invoke('select-folders'),
+  selectDestination: (): Promise<string | null> => ipcRenderer.invoke('select-destination'),
+  startScan: (options: ScanOptions): Promise<ScanResult> =>
+    ipcRenderer.invoke('start-scan', options),
+  pauseScan: (): Promise<{ ok: boolean; message: string }> => ipcRenderer.invoke('pause-scan'),
+  forceResetScan: (): Promise<{ ok: boolean; message: string }> =>
+    ipcRenderer.invoke('force-reset-scan'),
+  isScanRunning: (): Promise<boolean> => ipcRenderer.invoke('is-scan-running'),
+  getScanCheckpoint: (): Promise<{
+    updatedAt: string
+    folders: string[]
+    filesTotal: number
+    filesChecked: number
+    groupsFound: number
+    groups?: import('../shared/types').DuplicateGroup[]
+    note: string
+  } | null> => ipcRenderer.invoke('get-scan-checkpoint'),
+  clearScanCheckpoint: (): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('clear-scan-checkpoint'),
+  getLastScanResults: (): Promise<{
+    updatedAt: string
+    folders: string[]
+    status: 'complete' | 'paused'
+    filesScanned: number
+    groupsFound: number
+    duplicateFiles: number
+    wastedBytes: number
+    groups: import('../shared/types').DuplicateGroup[]
+  } | null> => ipcRenderer.invoke('get-last-scan-results'),
+  saveLastScanResults: (data: {
+    updatedAt: string
+    folders: string[]
+    status: 'complete' | 'paused'
+    filesScanned: number
+    groupsFound: number
+    duplicateFiles: number
+    wastedBytes: number
+    groups: import('../shared/types').DuplicateGroup[]
+  }): Promise<{ ok: boolean }> => ipcRenderer.invoke('save-last-scan-results', data),
+  clearLastScanResults: (): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('clear-last-scan-results'),
+  onScanProgress: (cb: (progress: ScanProgress) => void): (() => void) => {
+    const listener = (_: Electron.IpcRendererEvent, progress: ScanProgress): void => cb(progress)
+    ipcRenderer.on('scan-progress', listener)
+    return () => ipcRenderer.removeListener('scan-progress', listener)
+  },
+  startCleanupScan: (options: CleanupOptions): Promise<CleanupResult> =>
+    ipcRenderer.invoke('start-cleanup-scan', options),
+  onCleanupProgress: (cb: (progress: CleanupProgress) => void): (() => void) => {
+    const listener = (_: Electron.IpcRendererEvent, progress: CleanupProgress): void => cb(progress)
+    ipcRenderer.on('cleanup-progress', listener)
+    return () => ipcRenderer.removeListener('cleanup-progress', listener)
+  },
+  buildOrganizePlan: (options: OrganizeOptions): Promise<OrganizePlanResult> =>
+    ipcRenderer.invoke('build-organize-plan', options),
+  applyOrganizePlan: (
+    items: OrganizePlanItem[],
+    mode: 'copy' | 'move'
+  ): Promise<OrganizeResult> => ipcRenderer.invoke('apply-organize-plan', { items, mode }),
+  onOrganizeProgress: (cb: (progress: OrganizeProgress) => void): (() => void) => {
+    const listener = (_: Electron.IpcRendererEvent, progress: OrganizeProgress): void =>
+      cb(progress)
+    ipcRenderer.on('organize-progress', listener)
+    return () => ipcRenderer.removeListener('organize-progress', listener)
+  },
+  showInFolder: (filePath: string): Promise<void> =>
+    ipcRenderer.invoke('show-in-folder', filePath),
+  openPath: (filePath: string): Promise<void> => ipcRenderer.invoke('open-path', filePath),
+  deleteToTrash: (
+    paths: string[]
+  ): Promise<{ deleted: string[]; failed: { path: string; error: string }[] }> =>
+    ipcRenderer.invoke('delete-to-trash', paths),
+  onDeleteProgress: (cb: (progress: DeleteProgress) => void): (() => void) => {
+    const listener = (_: Electron.IpcRendererEvent, progress: DeleteProgress): void => cb(progress)
+    ipcRenderer.on('delete-progress', listener)
+    return () => ipcRenderer.removeListener('delete-progress', listener)
+  },
+  listActivity: (): Promise<{ events: ActivityEvent[]; summary: ActivitySummary }> =>
+    ipcRenderer.invoke('list-activity'),
+  recordActivity: (
+    event: ActivityInput
+  ): Promise<{ events: ActivityEvent[]; summary: ActivitySummary }> =>
+    ipcRenderer.invoke('record-activity', event),
+  patchLatestTrash: (patch: {
+    groupsRemaining: number
+    duplicateFilesRemaining: number
+    reclaimableBytesRemaining: number
+  }): Promise<{ events: ActivityEvent[]; summary: ActivitySummary }> =>
+    ipcRenderer.invoke('patch-latest-trash', patch),
+  clearActivity: (): Promise<{ events: ActivityEvent[]; summary: ActivitySummary }> =>
+    ipcRenderer.invoke('clear-activity'),
+  onActivityUpdated: (cb: () => void): (() => void) => {
+    const listener = (): void => cb()
+    ipcRenderer.on('activity-updated', listener)
+    return () => ipcRenderer.removeListener('activity-updated', listener)
+  },
+  toLocalImageUrl: (filePath: string): Promise<string> =>
+    ipcRenderer.invoke('to-local-image-url', filePath),
+  thumbnailDataUrl: (
+    filePath: string,
+    opts?: { width?: number; height?: number; focus?: 'contain' | 'center' }
+  ): Promise<string | null> => ipcRenderer.invoke('thumbnail-data-url', filePath, opts),
+  previewDataUrl: (filePath: string, maxEdge?: number): Promise<string | null> =>
+    ipcRenderer.invoke('preview-data-url', filePath, maxEdge),
+  diffDataUrl: (
+    pathA: string,
+    pathB: string
+  ): Promise<{ dataUrl: string; changePct: number } | null> =>
+    ipcRenderer.invoke('diff-data-url', pathA, pathB)
+}
+
+contextBridge.exposeInMainWorld('dupeApi', api)
+
+export type DupeApi = typeof api
