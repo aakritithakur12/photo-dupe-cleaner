@@ -80,8 +80,7 @@ export async function checkForUpdates(root: string | null): Promise<UpdateCheckR
     return {
       status: 'unsupported',
       behind: 0,
-      message:
-        'This copy was installed, not downloaded with git, so it can’t update itself. Download the latest version from GitHub instead.'
+      message: 'This copy can’t update itself. To get a newer version, download it again from GitHub.'
     }
   }
   try {
