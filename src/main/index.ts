@@ -211,6 +211,7 @@ ipcMain.handle('search-photos', async (_event, options: PhotoSearchOptions) => {
         return searchIndex
       },
       onProgress: (p) => mainWindow?.webContents.send('search-progress', p),
+      onPartial: (r) => mainWindow?.webContents.send('search-partial', r),
       isCancelled: () => searchCancel
     })
   } finally {

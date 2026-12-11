@@ -62,6 +62,7 @@ export default function SearchPanel(): JSX.Element {
   const [status, setStatus] = useState('Type what you are looking for - nothing is moved or changed.')
   const [tone, setTone] = useState<Tone>('neutral')
   const inputRef = useRef<HTMLInputElement>(null)
+  const busyRef = useRef(false)
 
   useEffect(() => {
     localStorage.setItem('pdc-search-folders', JSON.stringify(folders))
@@ -73,6 +74,15 @@ export default function SearchPanel(): JSX.Element {
   }, [destination])
 
   useEffect(() => window.dupeApi.onSearchProgress((p) => setProgress(p)), [])
+
+  // Matches arrive in batches while a big folder is still being checked
+  useEffect(
+    () =>
+      window.dupeApi.onSearchPartial((partial) => {
+        if (busyRef.current) setResult(partial)
+      }),
+    []
+  )
 
   function announce(message: string, t: Tone = 'neutral'): void {
     setStatus(message)
@@ -130,16 +140,21 @@ export default function SearchPanel(): JSX.Element {
     }
     setQuery(text)
     if (!folderNameEdited) setFolderName(suggestFolderName(text))
+    busyRef.current = true
     setBusy(true)
     setStopping(false)
     setProgress(null)
     setPreview(null)
     setLastCopy(null)
-    announce(`Searching for ${terms.map((t) => `“${t}”`).join(' or ')}…`, 'busy')
+    setResult(null)
+    setUnticked(new Set())
+    announce(
+      `Searching for ${terms.map((t) => `“${t}”`).join(' or ')}… matches show up as they're found.`,
+      'busy'
+    )
     try {
       const res = await window.dupeApi.searchPhotos({ folders, query: text, refresh })
       setResult(res)
-      setUnticked(new Set())
       const count = res.hits.filter((h) => h.score >= threshold).length
       const what = res.terms.map((t) => `“${t}”`).join(' or ')
       if (res.cancelled) {
@@ -158,6 +173,7 @@ export default function SearchPanel(): JSX.Element {
     } catch (error) {
       announce(error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : 'Search failed.', 'warn')
     } finally {
+      busyRef.current = false
       setBusy(false)
       setStopping(false)
       setProgress(null)
@@ -325,8 +341,8 @@ export default function SearchPanel(): JSX.Element {
               </div>
               {progress?.phase === 'indexing' ? (
                 <p className="search-hint" style={{ marginTop: 8 }}>
-                  First search in a folder takes a while. After that, searches are instant - you
-                  can stop anytime and pick up where you left off.
+                  Each photo only needs checking once. Stop anytime - next search picks up where
+                  this one left off, and searches after that are instant.
                 </p>
               ) : null}
             </div>
@@ -380,7 +396,10 @@ export default function SearchPanel(): JSX.Element {
           {result ? (
             <span className="search-summary">
               {visible.length.toLocaleString()} match{visible.length === 1 ? '' : 'es'} in{' '}
-              {result.photosSearched.toLocaleString()} photos
+              {result.photosSearched < result.totalPhotos
+                ? `${result.photosSearched.toLocaleString()} of ${result.totalPhotos.toLocaleString()}`
+                : result.photosSearched.toLocaleString()}{' '}
+              photos{busy ? ' so far' : ''}
             </span>
           ) : null}
           {result && result.hits.length ? (
@@ -399,7 +418,20 @@ export default function SearchPanel(): JSX.Element {
         </div>
 
         <div className="panel-body">
-          {!result ? (
+          {busy && (!result || !visible.length) ? (
+            <div className="empty-state">
+              <div className="search-empty">
+                <div className="search-empty-icon searching" aria-hidden>
+                  ⌕
+                </div>
+                <h3>Looking through your photos…</h3>
+                <p>
+                  Photos are checked 500 at a time. Matches show up here as soon as they're found,
+                  so you can start picking while it keeps going.
+                </p>
+              </div>
+            </div>
+          ) : !result ? (
             <div className="empty-state">
               <div className="search-empty">
                 <div className="search-empty-icon" aria-hidden>
@@ -500,7 +532,7 @@ export default function SearchPanel(): JSX.Element {
             ) : null}
             <button
               className="btn btn-primary"
-              disabled={!selected.length || busy || copying}
+              disabled={!selected.length || copying}
               onClick={() => void copySelected()}
             >
               {copying

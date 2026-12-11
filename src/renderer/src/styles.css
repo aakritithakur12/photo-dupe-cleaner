@@ -2130,3 +2130,7 @@ button {
   white-space: nowrap;
   flex-shrink: 0;
 }
+
+.search-empty-icon.searching {
+  animation: update-pulse 1.4s ease-in-out infinite;
+}

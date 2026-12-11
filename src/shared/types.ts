@@ -366,8 +366,10 @@ export interface PhotoSearchResult {
   query: string
   terms: string[]
   hits: PhotoSearchHit[]
-  /** Photos considered in these folders */
+  /** Photos checked so far (all of them once fingerprinting is finished) */
   photosSearched: number
+  /** Photos found in these folders */
+  totalPhotos: number
   /** Photos that could not be read (corrupt, unsupported) */
   unreadable: number
   /** Photos fingerprinted for the first time during this search */

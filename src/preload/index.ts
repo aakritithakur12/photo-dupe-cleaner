@@ -113,6 +113,11 @@ const api = {
     ipcRenderer.on('menu-check-updates', listener)
     return () => ipcRenderer.removeListener('menu-check-updates', listener)
   },
+  onSearchPartial: (cb: (partial: PhotoSearchResult) => void): (() => void) => {
+    const listener = (_: Electron.IpcRendererEvent, partial: PhotoSearchResult): void => cb(partial)
+    ipcRenderer.on('search-partial', listener)
+    return () => ipcRenderer.removeListener('search-partial', listener)
+  },
   showInFolder: (filePath: string): Promise<void> =>
     ipcRenderer.invoke('show-in-folder', filePath),
   openPath: (filePath: string): Promise<void> => ipcRenderer.invoke('open-path', filePath),

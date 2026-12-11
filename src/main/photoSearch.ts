@@ -1,5 +1,16 @@
 import { constants as fsConstants } from 'fs'
-import { copyFile, mkdir, open, readdir, readFile, rename, stat, utimes, writeFile } from 'fs/promises'
+import {
+  appendFile,
+  copyFile,
+  mkdir,
+  open,
+  readdir,
+  readFile,
+  rename,
+  stat,
+  utimes,
+  writeFile
+} from 'fs/promises'
 import path from 'path'
 import sharp from 'sharp'
 import exifr from 'exifr'
@@ -44,7 +55,6 @@ export interface Embedder {
 export const RESULT_FLOOR = 0.18
 const MAX_RESULTS = 2000
 const BATCH = 8
-const SAVE_EVERY = 256
 /** Icons are not photos and only add noise to results. */
 const SEARCHABLE_EXT = new Set([...IMAGE_EXTENSIONS].filter((e) => e !== '.ico'))
 const HEIC_EXT = new Set(['.heic', '.heif'])
@@ -94,30 +104,30 @@ function meanNormalized(vectors: Float32Array[]): Float32Array {
 
 type IndexEntry = { size: number; mtimeMs: number; vec: Float32Array | null }
 
-type IndexMeta = {
-  version: 1
-  modelId: string
-  dim: number
-  /** [path, size, mtimeMs, ok(1) | unreadable(0)] - row i owns vector slot i */
-  rows: Array<[string, number, number, 0 | 1]>
-}
-
-const MAX_INDEX_ROWS = 400_000
+/**
+ * Storage is an append-only log so big libraries (tens of thousands of photos)
+ * never rewrite the whole index: each save appends just the new fingerprints.
+ * Record: u32 pathLen | path utf8 | f64 size | f64 mtimeMs | u8 ok | f32 x dim
+ * A half-written record at the end (crash, power loss) is ignored on load.
+ * The log is compacted when it holds many superseded records.
+ */
+type IndexHeader = { version: 2; modelId: string; dim: number }
 
 export class SearchIndex {
   private entries = new Map<string, IndexEntry>()
-  private dirty = false
+  private pending = new Map<string, IndexEntry>()
   private loaded = false
-  private readonly metaPath: string
-  private readonly vecPath: string
+  private records = 0
+  private readonly headerPath: string
+  private readonly logPath: string
 
   constructor(
     dir: string,
     private readonly modelId: string,
     private readonly dim: number
   ) {
-    this.metaPath = path.join(dir, 'index.json')
-    this.vecPath = path.join(dir, 'vectors.bin')
+    this.headerPath = path.join(dir, 'index-header.json')
+    this.logPath = path.join(dir, 'index.log')
   }
 
   get size(): number {
@@ -128,17 +138,41 @@ export class SearchIndex {
     if (this.loaded) return
     this.loaded = true
     try {
-      const meta = JSON.parse(await readFile(this.metaPath, 'utf8')) as IndexMeta
-      if (meta.version !== 1 || meta.modelId !== this.modelId || meta.dim !== this.dim) return
-      const buf = await readFile(this.vecPath)
-      const all = new Float32Array(buf.buffer, buf.byteOffset, Math.floor(buf.byteLength / 4))
-      if (all.length < meta.rows.length * this.dim) return
-      meta.rows.forEach(([p, size, mtimeMs, ok], i) => {
-        const vec = ok ? all.slice(i * this.dim, (i + 1) * this.dim) : null
+      const header = JSON.parse(await readFile(this.headerPath, 'utf8')) as IndexHeader
+      if (header.version !== 2 || header.modelId !== this.modelId || header.dim !== this.dim) {
+        await this.resetFiles()
+        return
+      }
+      const buf = await readFile(this.logPath)
+      let off = 0
+      const vecBytes = this.dim * 4
+      while (off + 4 <= buf.length) {
+        const pathLen = buf.readUInt32LE(off)
+        const fixed = 4 + pathLen + 8 + 8 + 1
+        if (off + fixed > buf.length) break
+        const p = buf.toString('utf8', off + 4, off + 4 + pathLen)
+        let o = off + 4 + pathLen
+        const size = buf.readDoubleLE(o)
+        const mtimeMs = buf.readDoubleLE(o + 8)
+        const ok = buf[o + 16] === 1
+        o += 17
+        let vec: Float32Array | null = null
+        if (ok) {
+          if (o + vecBytes > buf.length) break
+          vec = new Float32Array(this.dim)
+          for (let i = 0; i < this.dim; i++) vec[i] = buf.readFloatLE(o + i * 4)
+          o += vecBytes
+        }
         this.entries.set(p, { size, mtimeMs, vec })
-      })
+        this.records++
+        off = o
+      }
+      if (off < buf.length || this.records > this.entries.size * 1.5 + 1000) {
+        await this.compact()
+      }
     } catch {
       this.entries.clear()
+      this.records = 0
     }
   }
 
@@ -150,29 +184,60 @@ export class SearchIndex {
   }
 
   set(filePath: string, size: number, mtimeMs: number, vec: Float32Array | null): void {
-    this.entries.delete(filePath) // re-insert so newest entries survive trimming
-    this.entries.set(filePath, { size, mtimeMs, vec })
-    this.dirty = true
+    const entry = { size, mtimeMs, vec }
+    this.entries.set(filePath, entry)
+    this.pending.set(filePath, entry)
   }
 
+  private encode(list: Iterable<[string, IndexEntry]>): Buffer {
+    const parts: Buffer[] = []
+    for (const [p, e] of list) {
+      const pathBuf = Buffer.from(p, 'utf8')
+      const rec = Buffer.alloc(4 + pathBuf.length + 17 + (e.vec ? this.dim * 4 : 0))
+      rec.writeUInt32LE(pathBuf.length, 0)
+      pathBuf.copy(rec, 4)
+      let o = 4 + pathBuf.length
+      rec.writeDoubleLE(e.size, o)
+      rec.writeDoubleLE(e.mtimeMs, o + 8)
+      rec[o + 16] = e.vec ? 1 : 0
+      o += 17
+      if (e.vec) for (let i = 0; i < this.dim; i++) rec.writeFloatLE(e.vec[i], o + i * 4)
+      parts.push(rec)
+    }
+    return Buffer.concat(parts)
+  }
+
+  private async writeHeader(): Promise<void> {
+    await mkdir(path.dirname(this.headerPath), { recursive: true })
+    const header: IndexHeader = { version: 2, modelId: this.modelId, dim: this.dim }
+    await writeFile(this.headerPath, JSON.stringify(header))
+  }
+
+  private async resetFiles(): Promise<void> {
+    await this.writeHeader()
+    await writeFile(this.logPath, Buffer.alloc(0))
+    this.records = 0
+  }
+
+  private async compact(): Promise<void> {
+    await this.writeHeader()
+    await writeFile(this.logPath + '.tmp', this.encode(this.entries.entries()))
+    await rename(this.logPath + '.tmp', this.logPath)
+    this.records = this.entries.size
+  }
+
+  /** Append fingerprints added since the last save. */
   async save(): Promise<void> {
-    if (!this.dirty) return
-    let list = [...this.entries.entries()]
-    if (list.length > MAX_INDEX_ROWS) list = list.slice(list.length - MAX_INDEX_ROWS)
-    const vectors = new Float32Array(list.length * this.dim)
-    const rows: IndexMeta['rows'] = list.map(([p, e], i) => {
-      if (e.vec) vectors.set(e.vec, i * this.dim)
-      return [p, e.size, e.mtimeMs, e.vec ? 1 : 0]
-    })
-    const meta: IndexMeta = { version: 1, modelId: this.modelId, dim: this.dim, rows }
-    await mkdir(path.dirname(this.metaPath), { recursive: true })
-    // Write vectors first, then meta: a crash in between leaves meta pointing at
-    // a longer-or-equal vector file, which load() tolerates.
-    await writeFile(this.vecPath + '.tmp', Buffer.from(vectors.buffer))
-    await rename(this.vecPath + '.tmp', this.vecPath)
-    await writeFile(this.metaPath + '.tmp', JSON.stringify(meta))
-    await rename(this.metaPath + '.tmp', this.metaPath)
-    this.dirty = false
+    if (!this.pending.size) return
+    const list = [...this.pending.entries()]
+    this.pending.clear()
+    try {
+      await stat(this.headerPath)
+    } catch {
+      await this.writeHeader()
+    }
+    await appendFile(this.logPath, this.encode(list))
+    this.records += list.length
   }
 }
 
@@ -285,122 +350,36 @@ export interface SearchDeps {
   getEmbedder: (onProgress: (p: PhotoSearchProgress) => void) => Promise<Embedder>
   getIndex: (embedder: Embedder) => Promise<SearchIndex>
   onProgress: (p: PhotoSearchProgress) => void
+  /** Matches so far - sent after every chunk of new photos is fingerprinted. */
+  onPartial?: (partial: PhotoSearchResult) => void
   isCancelled: () => boolean
   decode?: (filePath: string) => Promise<DecodedImage | null>
 }
 
-export async function searchPhotos(
-  options: PhotoSearchOptions,
-  deps: SearchDeps
-): Promise<PhotoSearchResult> {
-  const started = Date.now()
-  const terms = parseSearchTerms(options.query)
-  if (!terms.length) throw new Error('Type what you are looking for, like "apples" or "flowers".')
-  if (!options.folders.length) throw new Error('Add at least one folder to search.')
-  const decode = deps.decode ?? decodeForSearch
-  const { onProgress, isCancelled } = deps
+/** Photos fingerprinted between result updates (and disk saves). */
+export const CHUNK = 500
 
-  // 1) Model (downloads once, then loads from disk)
-  const embedder = await deps.getEmbedder(onProgress)
-  const index = await deps.getIndex(embedder)
+export function formatTimeLeft(ms: number): string {
+  const min = Math.round(ms / 60000)
+  if (min < 1) return 'less than a minute left'
+  if (min < 60) return `about ${min} min left`
+  const h = Math.floor(min / 60)
+  const m = min % 60
+  return `about ${h} hr${m ? ` ${m} min` : ''} left`
+}
 
-  // 2) Which photos are in these folders?
-  const key = foldersKey(options.folders)
-  let photos = options.refresh ? undefined : listingCache.get(key)
-  if (!photos) {
-    onProgress({ phase: 'listing', done: 0, total: 0, message: 'Looking through your folders…' })
-    photos = await listPhotos(
-      options.folders,
-      (n) =>
-        onProgress({
-          phase: 'listing',
-          done: n,
-          total: 0,
-          message: `Found ${n.toLocaleString()} photos so far…`
-        }),
-      isCancelled
-    )
-    if (!isCancelled()) listingCache.set(key, photos)
-  }
-
-  // 3) Fingerprint photos not seen before (or changed since)
-  const todo = photos.filter((p) => !index.get(p.path, p.size, p.mtimeMs))
-  let newlyIndexed = 0
-  let sinceSave = 0
-  if (todo.length) {
-    const total = todo.length
-    const report = (): void =>
-      onProgress({
-        phase: 'indexing',
-        done: newlyIndexed,
-        total,
-        message:
-          photos!.length === total
-            ? `Getting to know your photos… ${newlyIndexed.toLocaleString()} of ${total.toLocaleString()}`
-            : `Getting to know ${total.toLocaleString()} new photos… ${newlyIndexed.toLocaleString()} done`
-      })
-    report()
-    try {
-      for (let i = 0; i < todo.length && !isCancelled(); i += BATCH) {
-        const batch = todo.slice(i, i + BATCH)
-        const decoded = await Promise.all(batch.map((p) => decode(p.path).catch(() => null)))
-        const okIdx: number[] = []
-        const images: DecodedImage[] = []
-        decoded.forEach((img, j) => {
-          if (img) {
-            okIdx.push(j)
-            images.push(img)
-          } else {
-            batch[j] && index.set(batch[j].path, batch[j].size, batch[j].mtimeMs, null)
-          }
-        })
-        if (images.length) {
-          let vecs: Float32Array[] | null = null
-          try {
-            vecs = await embedder.embedImages(images)
-          } catch {
-            // One bad image can fail a whole batch - retry one at a time
-            vecs = []
-            for (const img of images) {
-              try {
-                vecs.push((await embedder.embedImages([img]))[0])
-              } catch {
-                vecs.push(new Float32Array(0))
-              }
-            }
-          }
-          okIdx.forEach((j, k) => {
-            const p = batch[j]
-            const v = vecs![k]
-            index.set(p.path, p.size, p.mtimeMs, v && v.length ? normalize(v) : null)
-          })
-        }
-        newlyIndexed += batch.length
-        sinceSave += batch.length
-        if (sinceSave >= SAVE_EVERY) {
-          sinceSave = 0
-          await index.save().catch(() => undefined)
-        }
-        report()
-      }
-    } finally {
-      await index.save().catch(() => undefined)
-    }
-  }
-
-  // 4) Compare the words against every fingerprint
-  onProgress({ phase: 'searching', done: 0, total: photos.length, message: 'Searching…' })
-  const termVecs: Float32Array[] = []
-  for (const term of terms) {
-    termVecs.push(meanNormalized(await embedder.embedTexts(promptsForTerm(term))))
-  }
-
+function scorePhotos(
+  photos: ListedPhoto[],
+  index: SearchIndex,
+  terms: string[],
+  termVecs: Float32Array[]
+): { hits: PhotoSearchHit[]; considered: number; unreadable: number } {
   const hits: PhotoSearchHit[] = []
   let unreadable = 0
   let considered = 0
   for (const p of photos) {
     const entry = index.get(p.path, p.size, p.mtimeMs)
-    if (!entry) continue // not reached before a stop
+    if (!entry) continue // not fingerprinted yet
     considered++
     if (!entry.vec) {
       unreadable++
@@ -426,17 +405,135 @@ export async function searchPhotos(
     }
   }
   hits.sort((a, b) => b.score - a.score)
+  return { hits: hits.slice(0, MAX_RESULTS), considered, unreadable }
+}
 
-  return {
-    query: options.query.trim(),
-    terms,
-    hits: hits.slice(0, MAX_RESULTS),
-    photosSearched: considered,
-    unreadable,
-    newlyIndexed,
-    cancelled: isCancelled(),
-    durationMs: Date.now() - started
+export async function searchPhotos(
+  options: PhotoSearchOptions,
+  deps: SearchDeps
+): Promise<PhotoSearchResult> {
+  const started = Date.now()
+  const terms = parseSearchTerms(options.query)
+  if (!terms.length) throw new Error('Type what you are looking for, like "apples" or "flowers".')
+  if (!options.folders.length) throw new Error('Add at least one folder to search.')
+  const decode = deps.decode ?? decodeForSearch
+  const { onProgress, isCancelled } = deps
+
+  // 1) Model (downloads once, then loads from disk) and the words to look for
+  const embedder = await deps.getEmbedder(onProgress)
+  const index = await deps.getIndex(embedder)
+  const termVecs: Float32Array[] = []
+  for (const term of terms) {
+    termVecs.push(meanNormalized(await embedder.embedTexts(promptsForTerm(term))))
   }
+
+  // 2) Which photos are in these folders?
+  const key = foldersKey(options.folders)
+  let photos = options.refresh ? undefined : listingCache.get(key)
+  if (!photos) {
+    onProgress({ phase: 'listing', done: 0, total: 0, message: 'Looking through your folders…' })
+    photos = await listPhotos(
+      options.folders,
+      (n) =>
+        onProgress({
+          phase: 'listing',
+          done: n,
+          total: 0,
+          message: `Found ${n.toLocaleString()} photos so far…`
+        }),
+      isCancelled
+    )
+    if (!isCancelled()) listingCache.set(key, photos)
+  }
+  const allPhotos = photos
+
+  const build = (newlyIndexed: number): PhotoSearchResult => {
+    const scored = scorePhotos(allPhotos, index, terms, termVecs)
+    return {
+      query: options.query.trim(),
+      terms,
+      hits: scored.hits,
+      photosSearched: scored.considered,
+      totalPhotos: allPhotos.length,
+      unreadable: scored.unreadable,
+      newlyIndexed,
+      cancelled: isCancelled(),
+      durationMs: Date.now() - started
+    }
+  }
+
+  // 3) Fingerprint photos not seen before (or changed since), 500 at a time.
+  //    After each chunk: save to disk and send the matches found so far.
+  const todo = allPhotos.filter((p) => !index.get(p.path, p.size, p.mtimeMs))
+  let newlyIndexed = 0
+  if (todo.length) {
+    const total = todo.length
+    const already = allPhotos.length - total
+    const indexStart = Date.now()
+    if (already > 0) deps.onPartial?.(build(0)) // show what's already known right away
+    const report = (): void => {
+      const elapsed = Date.now() - indexStart
+      const left =
+        newlyIndexed >= BATCH * 4 ? ` · ${formatTimeLeft((elapsed / newlyIndexed) * (total - newlyIndexed))}` : ''
+      onProgress({
+        phase: 'indexing',
+        done: newlyIndexed,
+        total,
+        message: `Checked ${(already + newlyIndexed).toLocaleString()} of ${allPhotos.length.toLocaleString()} photos${left}`
+      })
+    }
+    report()
+    try {
+      for (let c = 0; c < todo.length && !isCancelled(); c += CHUNK) {
+        const chunk = todo.slice(c, c + CHUNK)
+        for (let i = 0; i < chunk.length && !isCancelled(); i += BATCH) {
+          const batch = chunk.slice(i, i + BATCH)
+          const decoded = await Promise.all(batch.map((p) => decode(p.path).catch(() => null)))
+          const okIdx: number[] = []
+          const images: DecodedImage[] = []
+          decoded.forEach((img, j) => {
+            if (img) {
+              okIdx.push(j)
+              images.push(img)
+            } else {
+              index.set(batch[j].path, batch[j].size, batch[j].mtimeMs, null)
+            }
+          })
+          if (images.length) {
+            let vecs: Float32Array[]
+            try {
+              vecs = await embedder.embedImages(images)
+            } catch {
+              // One bad image can fail a whole batch - retry one at a time
+              vecs = []
+              for (const img of images) {
+                try {
+                  vecs.push((await embedder.embedImages([img]))[0])
+                } catch {
+                  vecs.push(new Float32Array(0))
+                }
+              }
+            }
+            okIdx.forEach((j, k) => {
+              const p = batch[j]
+              const v = vecs[k]
+              index.set(p.path, p.size, p.mtimeMs, v && v.length ? normalize(v) : null)
+            })
+          }
+          newlyIndexed += batch.length
+          report()
+        }
+        await index.save().catch(() => undefined)
+        if (c + CHUNK < todo.length && !isCancelled()) deps.onPartial?.(build(newlyIndexed))
+      }
+    } finally {
+      await index.save().catch(() => undefined)
+    }
+  }
+
+  // 4) Final results
+  onProgress({ phase: 'searching', done: 0, total: allPhotos.length, message: 'Searching…' })
+  return build(newlyIndexed)
 }
 
 /* ------------------------------------------------------------------ */
