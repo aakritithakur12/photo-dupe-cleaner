@@ -4,6 +4,7 @@
   "description": "Professional duplicate & similar photo cleaner for Windows",
   "main": "out/main/index.js",
   "author": "Photo Dupe Cleaner",
+  "repository": "github:aakritithakur12/photo-dupe-cleaner",
   "license": "MIT",
   "scripts": {
     "dev": "electron-vite dev",

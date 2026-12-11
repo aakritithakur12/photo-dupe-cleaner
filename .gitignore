@@ -7,3 +7,7 @@ tmp-test-images
 .DS_Store
 .env
 *.tsbuildinfo
+.update-staging
+.update-download
+.needs-install
+.restart

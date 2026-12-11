@@ -298,10 +298,16 @@ async function saveListing(dir: string, key: string, photos: ListedPhoto[]): Pro
   }
 }
 
+function dirKey(p: string): string {
+  const r = path.resolve(p)
+  return process.platform === 'win32' ? r.toLowerCase() : r
+}
+
 async function listPhotos(
   folders: string[],
   onFound: (n: number) => void,
-  isCancelled: () => boolean
+  isCancelled: () => boolean,
+  skipDirs: Set<string> = new Set()
 ): Promise<ListedPhoto[]> {
   const seen = new Set<string>()
   const out: ListedPhoto[] = []
@@ -317,7 +323,8 @@ async function listPhotos(
     for (const entry of entries) {
       const full = path.join(dir, entry.name)
       if (entry.isDirectory()) {
-        if (!SKIP_DIRS.has(entry.name)) stack.push(full)
+        // Skip system folders and the folders this app made from search results
+        if (!SKIP_DIRS.has(entry.name) && !skipDirs.has(dirKey(full))) stack.push(full)
         continue
       }
       if (!entry.isFile()) continue
@@ -396,6 +403,8 @@ export interface SearchDeps {
   decode?: (filePath: string) => Promise<DecodedImage | null>
   /** Where to keep folder listings between app restarts (optional). */
   listingDir?: string
+  /** Folders to leave out (e.g. ones created by "Copy to new folder"). */
+  skipDirs?: string[]
 }
 
 /** Photos fingerprinted between result updates (and disk saves). */
@@ -470,6 +479,13 @@ export async function searchPhotos(
   }
 
   // 2) Which photos are in these folders?
+  // Skip app-made folders only when they sit inside what's being searched -
+  // searching such a folder directly (or one inside it) still works.
+  const roots = options.folders.map(dirKey)
+  const skipDirs = (deps.skipDirs ?? []).filter((d) => {
+    const k = dirKey(d)
+    return !roots.some((r) => r === k || r.startsWith(k + path.sep))
+  })
   const key = foldersKey(options.folders)
   let photos = options.refresh ? undefined : listingCache.get(key)
   if (!photos && !options.refresh && deps.listingDir) {
@@ -487,14 +503,18 @@ export async function searchPhotos(
           total: 0,
           message: `Found ${n.toLocaleString()} photos so far…`
         }),
-      isCancelled
+      isCancelled,
+      new Set(skipDirs.map(dirKey))
     )
     if (!isCancelled()) {
       listingCache.set(key, photos)
       if (deps.listingDir) await saveListing(deps.listingDir, key, photos)
     }
   }
-  const allPhotos = photos
+  const skip = skipDirs.map((d) => dirKey(d) + path.sep)
+  const allPhotos = skip.length
+    ? photos.filter((p) => !skip.some((d) => dirKey(p.path).startsWith(d)))
+    : photos
 
   const build = (newlyIndexed: number): PhotoSearchResult => {
     const scored = scorePhotos(allPhotos, index, terms, termVecs)
@@ -589,6 +609,24 @@ export async function searchPhotos(
 /* ------------------------------------------------------------------ */
 /* Copy matches into a new folder                                      */
 /* ------------------------------------------------------------------ */
+
+/** Remember folders made by "Copy to new folder" so searches skip them. */
+export async function loadCreatedFolders(dir: string): Promise<string[]> {
+  try {
+    const v = JSON.parse(await readFile(path.join(dir, 'created-folders.json'), 'utf8')) as unknown
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+export async function rememberCreatedFolder(dir: string, folder: string): Promise<void> {
+  const list = await loadCreatedFolders(dir)
+  if (list.some((f) => dirKey(f) === dirKey(folder))) return
+  list.push(folder)
+  await mkdir(dir, { recursive: true })
+  await writeFile(path.join(dir, 'created-folders.json'), JSON.stringify(list.slice(-500)))
+}
 
 async function sameFile(a: string, b: string, size: number): Promise<boolean> {
   try {

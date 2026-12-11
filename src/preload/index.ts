@@ -116,6 +116,7 @@ const api = {
   checkForUpdates: (): Promise<UpdateCheckResult> => ipcRenderer.invoke('check-for-updates'),
   installUpdate: (): Promise<UpdateInstallResult> => ipcRenderer.invoke('install-update'),
   quitApp: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('quit-app'),
+  restartApp: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('restart-app'),
   onMenuCheckUpdates: (cb: () => void): (() => void) => {
     const listener = (): void => cb()
     ipcRenderer.on('menu-check-updates', listener)

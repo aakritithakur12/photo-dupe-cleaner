@@ -18,9 +18,21 @@ import { applyOrganizePlan, buildOrganizePlan } from './organizer'
 import { runCleanupScan } from './cleanupScan'
 import { appendActivity, clearActivity, listActivity, fileSizeSafe, patchLatestTrash } from './activity'
 import { makePreviewJpeg, makeThumbnailJpeg } from './thumbnails'
-import { copyMatchesToFolder, searchPhotos, SearchIndex } from './photoSearch'
+import {
+  copyMatchesToFolder,
+  loadCreatedFolders,
+  rememberCreatedFolder,
+  searchPhotos,
+  SearchIndex
+} from './photoSearch'
 import { loadClipEmbedder } from './clipEmbedder'
-import { checkForUpdates, findRepoRoot, installUpdate } from './updater'
+import {
+  checkForUpdates,
+  detectUpdateContext,
+  installUpdate,
+  requestRestart,
+  updateStaged
+} from './updater'
 import type {
   ActivityInput,
   CleanupOptions,
@@ -151,11 +163,24 @@ function buildMenu(): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template))
 }
 
-const repoRoot = findRepoRoot(app.getAppPath())
+const updateContext = detectUpdateContext(app.getAppPath())
 
-ipcMain.handle('check-for-updates', () => checkForUpdates(repoRoot))
-ipcMain.handle('install-update', () => installUpdate(repoRoot))
+ipcMain.handle('check-for-updates', async () => {
+  const ctx = await updateContext
+  if (updateStaged(ctx)) {
+    return { status: 'ready', behind: 1, message: 'Update ready - restart to use it.' }
+  }
+  return checkForUpdates(ctx)
+})
+ipcMain.handle('install-update', async () => installUpdate(await updateContext))
 ipcMain.handle('quit-app', () => {
+  setTimeout(() => app.quit(), 150)
+  return { ok: true }
+})
+/** Close and come straight back (the launcher applies a downloaded update first). */
+ipcMain.handle('restart-app', async () => {
+  const ok = await requestRestart(await updateContext)
+  if (!ok) app.relaunch()
   setTimeout(() => app.quit(), 150)
   return { ok: true }
 })
@@ -195,9 +220,11 @@ let searchCancel = false
 let currentSearch: { options: PhotoSearchOptions; promise: Promise<PhotoSearchResult> } | null =
   null
 
-function runPhotoSearch(options: PhotoSearchOptions): Promise<PhotoSearchResult> {
+async function runPhotoSearch(options: PhotoSearchOptions): Promise<PhotoSearchResult> {
   const dir = join(app.getPath('userData'), 'photo-search')
+  const skipDirs = await loadCreatedFolders(dir)
   return searchPhotos(options, {
+    skipDirs,
     getEmbedder: loadClipEmbedder,
     getIndex: async (embedder) => {
       if (!searchIndex) {
@@ -260,6 +287,9 @@ ipcMain.handle('copy-search-matches', async (_event, options: PhotoSearchCopyOpt
       message: `Copying ${done.toLocaleString()} of ${total.toLocaleString()}…`
     })
   })
+  await rememberCreatedFolder(join(app.getPath('userData'), 'photo-search'), result.folder).catch(
+    () => undefined
+  )
   await appendActivity({
     kind: 'organize',
     mode: 'copy',

@@ -17,6 +17,10 @@ Inspired by the image mode workflow in Duplicate Cleaner Pro: perceptual matchin
 - Fingerprint cache for unchanged files on re-scan
 - **Search** photos by what's in them ("apples", "flowers", "a red car") and copy the matches into a new folder. Runs on-device with CLIP. The first search in a folder fingerprints each photo once, so later searches are instant. Originals are never moved.
 
+## Updates
+
+Start the app with **Start Photo Dupe Cleaner.bat**. It checks GitHub for a newer version on launch, downloads it in the background and shows **Update ready · Restart**. Click it and the app restarts with the update. The repo must be public for this to work. Bump `build` in `version.json` with every change pushed to `main`.
+
 ## Run (dev)
 
 ```bash

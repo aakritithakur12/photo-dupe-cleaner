@@ -1,0 +1,4 @@
+{
+  "build": 1,
+  "notes": ["Search keeps going after sleep; updates install themselves"]
+}

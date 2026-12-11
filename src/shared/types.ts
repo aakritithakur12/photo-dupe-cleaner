@@ -416,7 +416,7 @@ export interface PhotoSearchCopyResult {
 
 /** Self-update (git checkouts only) */
 export interface UpdateCheckResult {
-  status: 'available' | 'up-to-date' | 'unsupported' | 'error'
+  status: 'available' | 'ready' | 'up-to-date' | 'unsupported' | 'error'
   behind: number
   branch?: string
   /** Short descriptions of what's new (latest first) */
