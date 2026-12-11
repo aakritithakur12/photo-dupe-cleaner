@@ -18,6 +18,8 @@ import type {
   PhotoSearchProgress,
   PhotoSearchResult,
   ScanOptions,
+  UpdateCheckResult,
+  UpdateInstallResult,
   ScanProgress,
   ScanResult
 } from '../shared/types'
@@ -102,6 +104,14 @@ const api = {
       cb(progress)
     ipcRenderer.on('search-progress', listener)
     return () => ipcRenderer.removeListener('search-progress', listener)
+  },
+  checkForUpdates: (): Promise<UpdateCheckResult> => ipcRenderer.invoke('check-for-updates'),
+  installUpdate: (): Promise<UpdateInstallResult> => ipcRenderer.invoke('install-update'),
+  quitApp: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('quit-app'),
+  onMenuCheckUpdates: (cb: () => void): (() => void) => {
+    const listener = (): void => cb()
+    ipcRenderer.on('menu-check-updates', listener)
+    return () => ipcRenderer.removeListener('menu-check-updates', listener)
   },
   showInFolder: (filePath: string): Promise<void> =>
     ipcRenderer.invoke('show-in-folder', filePath),

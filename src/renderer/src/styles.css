@@ -2050,3 +2050,83 @@ button {
   align-items: center;
   flex-wrap: nowrap;
 }
+
+/* ---------- Update control (under the app title) ---------- */
+
+.update-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 3px;
+  font-size: 12px;
+  max-width: 420px;
+}
+
+.update-line.muted {
+  color: var(--muted);
+}
+
+.update-link {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.update-link:hover {
+  text-decoration: underline;
+}
+
+.update-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border: 1px solid #0f7b4a;
+  background: #d1f2e1;
+  color: #0b5a36;
+  border-radius: 999px;
+  padding: 3px 11px;
+  font-size: 12px;
+  font-weight: 700;
+  transition: box-shadow 0.12s ease;
+}
+
+.update-pill:hover {
+  box-shadow: 0 0 0 3px rgba(15, 123, 74, 0.18);
+}
+
+.update-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #0f7b4a;
+  animation: update-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes update-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.update-msg {
+  line-height: 1.35;
+}
+
+.update-msg.ok {
+  color: #0f6b3a;
+  font-weight: 650;
+}
+
+.update-msg.warn {
+  color: var(--similar);
+  font-weight: 600;
+}
+
+.update-line .update-link,
+.update-line .update-pill {
+  white-space: nowrap;
+  flex-shrink: 0;
+}

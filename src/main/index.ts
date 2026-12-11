@@ -3,6 +3,7 @@ import {
   BrowserWindow,
   dialog,
   ipcMain,
+  Menu,
   protocol,
   shell
 } from 'electron'
@@ -18,6 +19,7 @@ import { appendActivity, clearActivity, listActivity, fileSizeSafe, patchLatestT
 import { makePreviewJpeg, makeThumbnailJpeg } from './thumbnails'
 import { copyMatchesToFolder, searchPhotos, SearchIndex } from './photoSearch'
 import { loadClipEmbedder } from './clipEmbedder'
+import { checkForUpdates, findRepoRoot, installUpdate } from './updater'
 import type {
   ActivityInput,
   CleanupOptions,
@@ -119,11 +121,41 @@ app.whenReady().then(() => {
     }
   })
 
+  buildMenu()
   createWindow()
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })
+})
+
+/** Default menus plus Help → Check for updates. */
+function buildMenu(): void {
+  const template: Electron.MenuItemConstructorOptions[] = [
+    { role: 'fileMenu' },
+    { role: 'editMenu' },
+    { role: 'viewMenu' },
+    { role: 'windowMenu' },
+    {
+      role: 'help',
+      submenu: [
+        {
+          label: 'Check for updates…',
+          click: () => mainWindow?.webContents.send('menu-check-updates')
+        }
+      ]
+    }
+  ]
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template))
+}
+
+const repoRoot = findRepoRoot(app.getAppPath())
+
+ipcMain.handle('check-for-updates', () => checkForUpdates(repoRoot))
+ipcMain.handle('install-update', () => installUpdate(repoRoot))
+ipcMain.handle('quit-app', () => {
+  setTimeout(() => app.quit(), 150)
+  return { ok: true }
 })
 
 app.on('window-all-closed', () => {

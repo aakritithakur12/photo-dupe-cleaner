@@ -397,6 +397,22 @@ export interface PhotoSearchCopyResult {
   failed: { path: string; error: string }[]
 }
 
+/** Self-update (git checkouts only) */
+export interface UpdateCheckResult {
+  status: 'available' | 'up-to-date' | 'unsupported' | 'error'
+  behind: number
+  branch?: string
+  /** Short descriptions of what's new (latest first) */
+  changes?: string[]
+  message: string
+}
+
+export interface UpdateInstallResult {
+  ok: boolean
+  changed?: boolean
+  message: string
+}
+
 /** Persisted cleanup / scan / organize history for the Activity dashboard */
 export type ActivityEvent =
   | {

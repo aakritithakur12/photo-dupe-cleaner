@@ -14,6 +14,7 @@ import CleanupPanel from './CleanupPanel'
 import CleanSortPanel from './CleanSortPanel'
 import ScreenshotsPanel from './ScreenshotsPanel'
 import SearchPanel from './SearchPanel'
+import UpdateButton from './UpdateButton'
 import Thumb from './Thumb'
 import { isScanLocked, releaseScan, tryAcquireScan } from './scanGate'
 import { dropMixedMediaGroups, isMixedMediaGroup } from '../../shared/cleanSort'
@@ -689,6 +690,7 @@ export default function App(): JSX.Element {
           <div className="brand-mark">PD</div>
           <div>
             <h1>Photo Dupe Cleaner</h1>
+            <UpdateButton />
           </div>
         </div>
         <div className="topbar-nav">
