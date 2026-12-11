@@ -6,3 +6,4 @@ tmp-test-images
 *.log
 .DS_Store
 .env
+*.tsbuildinfo
