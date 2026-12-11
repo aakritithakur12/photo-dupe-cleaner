@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useState } from 'react'
 
-export type TourAppMode = 'tidy' | 'dupes' | 'cleanup' | 'screenshots' | 'activity'
+export type TourAppMode = 'tidy' | 'dupes' | 'cleanup' | 'screenshots' | 'search' | 'activity'
 
 const STORAGE_KEY = 'pdc-first-run-tour-v1'
 

@@ -13,6 +13,7 @@ import ActivityPanel from './ActivityPanel'
 import CleanupPanel from './CleanupPanel'
 import CleanSortPanel from './CleanSortPanel'
 import ScreenshotsPanel from './ScreenshotsPanel'
+import SearchPanel from './SearchPanel'
 import Thumb from './Thumb'
 import { isScanLocked, releaseScan, tryAcquireScan } from './scanGate'
 import { dropMixedMediaGroups, isMixedMediaGroup } from '../../shared/cleanSort'
@@ -119,7 +120,7 @@ const defaultOptions: Omit<ScanOptions, 'folders'> = {
 
 export default function App(): JSX.Element {
   const [appMode, setAppMode] = useState<
-    'tidy' | 'dupes' | 'cleanup' | 'screenshots' | 'activity'
+    'tidy' | 'dupes' | 'cleanup' | 'screenshots' | 'search' | 'activity'
   >('tidy')
   const [folders, setFolders] = useState<string[]>(() => {
     try {
@@ -722,6 +723,13 @@ export default function App(): JSX.Element {
               Screenshots
             </button>
             <button
+              className={`mode-btn${appMode === 'search' ? ' active' : ''}`}
+              data-tour="tour-search"
+              onClick={() => setAppMode('search')}
+            >
+              Search
+            </button>
+            <button
               className={`mode-btn${appMode === 'activity' ? ' active' : ''}`}
               data-tour="tour-activity"
               onClick={() => setAppMode('activity')}
@@ -738,7 +746,9 @@ export default function App(): JSX.Element {
                   ? 'Find large files, short clips, and empty files'
                   : appMode === 'screenshots'
                     ? 'Screenshots and photos with no place info'
-                    : 'What you cleaned or sorted before'}
+                    : appMode === 'search'
+                      ? 'Find photos by what’s in them, then copy them to a new folder'
+                      : 'What you cleaned or sorted before'}
           </p>
         </div>
         {appMode === 'dupes' ? (
@@ -781,6 +791,12 @@ export default function App(): JSX.Element {
           aria-hidden={appMode !== 'screenshots'}
         >
           <ScreenshotsPanel />
+        </div>
+        <div
+          className={`mode-pane${appMode === 'search' ? ' active' : ''}`}
+          aria-hidden={appMode !== 'search'}
+        >
+          <SearchPanel />
         </div>
         <div
           className={`mode-pane${appMode === 'activity' ? ' active' : ''}`}

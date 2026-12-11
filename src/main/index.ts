@@ -16,9 +16,13 @@ import { applyOrganizePlan, buildOrganizePlan } from './organizer'
 import { runCleanupScan } from './cleanupScan'
 import { appendActivity, clearActivity, listActivity, fileSizeSafe, patchLatestTrash } from './activity'
 import { makePreviewJpeg, makeThumbnailJpeg } from './thumbnails'
+import { copyMatchesToFolder, searchPhotos, SearchIndex } from './photoSearch'
+import { loadClipEmbedder } from './clipEmbedder'
 import type {
   ActivityInput,
   CleanupOptions,
+  PhotoSearchCopyOptions,
+  PhotoSearchOptions,
   OrganizeOptions,
   OrganizePlanItem,
   ScanOptions
@@ -140,6 +144,81 @@ ipcMain.handle('select-destination', async () => {
     properties: ['openDirectory', 'createDirectory']
   })
   return result.canceled ? null : result.filePaths[0] ?? null
+})
+
+ipcMain.handle('select-search-destination', async () => {
+  const result = await dialog.showOpenDialog(mainWindow!, {
+    title: 'Choose where to create the new folder',
+    properties: ['openDirectory', 'createDirectory']
+  })
+  return result.canceled ? null : result.filePaths[0] ?? null
+})
+
+/* ---------- Photo search ---------- */
+
+let searchIndex: SearchIndex | null = null
+let searchRunning = false
+let searchCancel = false
+
+ipcMain.handle('search-photos', async (_event, options: PhotoSearchOptions) => {
+  if (searchRunning) throw new Error('A search is already running.')
+  searchRunning = true
+  searchCancel = false
+  try {
+    return await searchPhotos(options, {
+      getEmbedder: loadClipEmbedder,
+      getIndex: async (embedder) => {
+        if (!searchIndex) {
+          searchIndex = new SearchIndex(
+            join(app.getPath('userData'), 'photo-search'),
+            embedder.modelId,
+            embedder.dim
+          )
+          await searchIndex.load()
+        }
+        return searchIndex
+      },
+      onProgress: (p) => mainWindow?.webContents.send('search-progress', p),
+      isCancelled: () => searchCancel
+    })
+  } finally {
+    searchRunning = false
+    searchCancel = false
+  }
+})
+
+ipcMain.handle('cancel-search', () => {
+  if (searchRunning) searchCancel = true
+  return { ok: searchRunning }
+})
+
+ipcMain.handle('copy-search-matches', async (_event, options: PhotoSearchCopyOptions) => {
+  const result = await copyMatchesToFolder(options, (done, total) => {
+    mainWindow?.webContents.send('search-progress', {
+      phase: 'searching',
+      done,
+      total,
+      message: `Copying ${done.toLocaleString()} of ${total.toLocaleString()}…`
+    })
+  })
+  await appendActivity({
+    kind: 'organize',
+    mode: 'copy',
+    attempted: options.paths.length,
+    succeeded: result.copied,
+    failed: result.failed.length,
+    destination: result.folder,
+    note: `Search: ${options.folderName}`
+  })
+  mainWindow?.webContents.send('activity-updated')
+  return result
+})
+
+ipcMain.handle('open-folder', async (_event, folderPath: string) => {
+  const normalized = await assertReadable(folderPath)
+  const error = await shell.openPath(normalized)
+  if (error) throw new Error(error)
+  return { ok: true }
 })
 
 ipcMain.handle('build-organize-plan', async (_event, options: OrganizeOptions) => {

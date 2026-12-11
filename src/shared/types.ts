@@ -343,6 +343,60 @@ export interface CleanupResult {
   }
 }
 
+/** Search photos by what's in them (on-device CLIP) */
+export interface PhotoSearchOptions {
+  folders: string[]
+  /** What to look for. Commas mean "any of these", e.g. "apples, flowers". */
+  query: string
+  /** Re-list the folders even if they were indexed earlier this session. */
+  refresh?: boolean
+}
+
+export interface PhotoSearchHit {
+  path: string
+  fileName: string
+  size: number
+  /** Raw image-text similarity (cosine). Higher is a closer match. */
+  score: number
+  /** Which search term matched best (relevant when the query has commas). */
+  term: string
+}
+
+export interface PhotoSearchResult {
+  query: string
+  terms: string[]
+  hits: PhotoSearchHit[]
+  /** Photos considered in these folders */
+  photosSearched: number
+  /** Photos that could not be read (corrupt, unsupported) */
+  unreadable: number
+  /** Photos fingerprinted for the first time during this search */
+  newlyIndexed: number
+  cancelled: boolean
+  durationMs: number
+}
+
+export interface PhotoSearchProgress {
+  phase: 'model' | 'listing' | 'indexing' | 'searching'
+  done: number
+  total: number
+  message: string
+}
+
+export interface PhotoSearchCopyOptions {
+  paths: string[]
+  destination: string
+  folderName: string
+}
+
+export interface PhotoSearchCopyResult {
+  folder: string
+  copied: number
+  /** Same file was already in the folder (copied by an earlier search) */
+  alreadyThere: number
+  failed: { path: string; error: string }[]
+}
+
 /** Persisted cleanup / scan / organize history for the Activity dashboard */
 export type ActivityEvent =
   | {

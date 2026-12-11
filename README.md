@@ -15,6 +15,7 @@ Inspired by the image mode workflow in Duplicate Cleaner Pro: perceptual matchin
 - Thumbnail compare view with metadata
 - Deletes go to the Windows Recycle Bin
 - Fingerprint cache for unchanged files on re-scan
+- **Search** photos by what's in them ("apples", "flowers", "a red car") and copy the matches into a new folder. Runs on-device with CLIP. The first search in a folder fingerprints each photo once, so later searches are instant. Originals are never moved.
 
 ## Run (dev)
 

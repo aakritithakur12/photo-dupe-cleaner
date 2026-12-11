@@ -12,6 +12,11 @@ import type {
   OrganizeProgress,
   OrganizeResult,
   DeleteProgress,
+  PhotoSearchCopyOptions,
+  PhotoSearchCopyResult,
+  PhotoSearchOptions,
+  PhotoSearchProgress,
+  PhotoSearchResult,
   ScanOptions,
   ScanProgress,
   ScanResult
@@ -82,6 +87,21 @@ const api = {
       cb(progress)
     ipcRenderer.on('organize-progress', listener)
     return () => ipcRenderer.removeListener('organize-progress', listener)
+  },
+  searchPhotos: (options: PhotoSearchOptions): Promise<PhotoSearchResult> =>
+    ipcRenderer.invoke('search-photos', options),
+  cancelSearch: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('cancel-search'),
+  copySearchMatches: (options: PhotoSearchCopyOptions): Promise<PhotoSearchCopyResult> =>
+    ipcRenderer.invoke('copy-search-matches', options),
+  selectSearchDestination: (): Promise<string | null> =>
+    ipcRenderer.invoke('select-search-destination'),
+  openFolder: (folderPath: string): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('open-folder', folderPath),
+  onSearchProgress: (cb: (progress: PhotoSearchProgress) => void): (() => void) => {
+    const listener = (_: Electron.IpcRendererEvent, progress: PhotoSearchProgress): void =>
+      cb(progress)
+    ipcRenderer.on('search-progress', listener)
+    return () => ipcRenderer.removeListener('search-progress', listener)
   },
   showInFolder: (filePath: string): Promise<void> =>
     ipcRenderer.invoke('show-in-folder', filePath),
