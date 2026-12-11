@@ -1,10 +1,7 @@
 {
-  "build": 3,
+  "build": 4,
   "notes": [
-    "More like this: find photos that look like one you pick",
-    "Dates on photos, sort newest/oldest, pick a year",
-    "Move instead of copy",
-    "Recent searches",
-    "Possible matches hidden to start"
+    "iPhone HEIC photos now show, search and match duplicates",
+    "BMP pictures now readable too"
   ]
 }

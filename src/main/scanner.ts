@@ -947,7 +947,8 @@ export async function runScan(
             sha256,
             phash,
             phashVariants,
-            issue
+            issue,
+            decoderV: 2
           })
         }
 

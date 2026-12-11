@@ -90,6 +90,10 @@ export class FingerprintCache {
     if (!entry) return undefined
     if (entry.size !== size || entry.mtimeMs !== mtimeMs) return undefined
     if (size > 0 && entry.width === 0 && entry.height === 0) return undefined
+    // HEIC/BMP looked at before those could be decoded: look again once
+    if (!entry.phash && (entry.decoderV ?? 1) < 2 && /\.(heic|heif|hif|bmp)$/i.test(filePath)) {
+      return undefined
+    }
     return entry
   }
 

@@ -4,6 +4,7 @@ import { mkdir, readFile, stat, writeFile } from 'fs/promises'
 import sharp from 'sharp'
 import exifr from 'exifr'
 import { app } from 'electron'
+import { fallbackJpeg, needsFallbackDecoder } from './decodeFallback'
 
 const HEIC_EXT = new Set(['.heic', '.heif'])
 const DIRECT_EXT = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp'])
@@ -205,8 +206,15 @@ async function buildThumbnail(
   const direct = await directFileThumb(filePath, { ...opts, quality })
   if (direct) return direct
 
-  // HEIC with no embedded thumb and no Sharp HEIF support
-  if (HEIC_EXT.has(ext)) return null
+  // iPhone HEIC and BMP: Sharp can't decode them on Windows - decode another way
+  if (needsFallbackDecoder(filePath) || HEIC_EXT.has(ext)) {
+    return fallbackJpeg(filePath, {
+      width: opts.width,
+      height: opts.height,
+      cover: opts.focus === 'center',
+      quality
+    })
+  }
   return null
 }
 

@@ -26,6 +26,7 @@ import {
   type PhotoSearchResult
 } from '../shared/types'
 import { parseSearchTerms, safeFolderName } from '../shared/photoSearchText'
+import { fallbackJpeg, needsFallbackDecoder } from './decodeFallback'
 
 export { parseSearchTerms, safeFolderName }
 
@@ -386,6 +387,15 @@ export async function decodeForSearch(filePath: string): Promise<DecodedImage | 
     try {
       return await toRgb(filePath)
     } catch {
+      /* Sharp can't read it - decoded another way below */
+    }
+  }
+  // HEIC and BMP: Sharp can't decode these on Windows
+  if (needsFallbackDecoder(filePath)) {
+    try {
+      const jpeg = await fallbackJpeg(filePath, { width: DECODE_EDGE, height: DECODE_EDGE, cover: true, quality: 92 })
+      if (jpeg) return await toRgb(jpeg)
+    } catch {
       /* give up */
     }
   }
@@ -571,7 +581,15 @@ export async function searchPhotos(
 
   // 3) Fingerprint photos not seen before (or changed since), 500 at a time.
   //    After each chunk: save to disk and send the matches found so far.
-  const todo = allPhotos.filter((p) => !index.get(p.path, p.size, p.mtimeMs))
+  // HEIC/BMP photos marked unreadable by older versions (before those decoders)
+  // get one more try.
+  const retryFlag = deps.listingDir ? path.join(deps.listingDir, 'heic-retry-v1.done') : null
+  const retryHeic = retryFlag ? !(await exists(retryFlag)) : false
+  const todo = allPhotos.filter((p) => {
+    const e = index.get(p.path, p.size, p.mtimeMs)
+    if (!e) return true
+    return retryHeic && !e.vec && needsFallbackDecoder(p.path)
+  })
   let newlyIndexed = 0
   if (todo.length) {
     const total = todo.length
@@ -636,6 +654,10 @@ export async function searchPhotos(
     } finally {
       await index.save().catch(() => undefined)
     }
+  }
+
+  if (retryFlag && retryHeic && !isCancelled()) {
+    await writeFile(retryFlag, String(Date.now())).catch(() => undefined)
   }
 
   // 4) Final results

@@ -5,6 +5,10 @@ import path from 'path'
 import sharp from 'sharp'
 import exifr from 'exifr'
 import type { CacheEntry } from '../shared/types'
+import { fallbackBuffer, needsFallbackDecoder } from './decodeFallback'
+
+/** Bumped when photos that used to be unreadable (HEIC, BMP) became readable. */
+export const DECODER_VERSION = 2
 
 function bitsToHex(bits: number[]): string {
   const bytes: number[] = []
@@ -86,11 +90,33 @@ export async function computeImageFingerprints(
   filePath: string,
   options: { findRotated: boolean; findFlipped: boolean }
 ): Promise<Omit<CacheEntry, 'path' | 'size' | 'mtimeMs'>> {
-  const fileBuffer = await readFile(filePath)
-  const sha256 = createHash('sha256').update(fileBuffer).digest('hex')
-  const { width, height } = await readDimensionsFallback(filePath, fileBuffer)
+  const original = await readFile(filePath)
+  const sha256 = createHash('sha256').update(original).digest('hex')
+  let { width, height } = await readDimensionsFallback(filePath, original)
+  let fileBuffer = original
 
-  // Sharp often cannot decode HEIC on Windows - still keep exact-hash matching via sha256
+  // Sharp can't decode HEIC or BMP on Windows - decode those another way so
+  // look-alike matching works too (not just exact copies)
+  if (needsFallbackDecoder(filePath)) {
+    let sharpOk = false
+    try {
+      await rawGreyscale(original, 9, 8)
+      sharpOk = true
+    } catch {
+      /* use the fallback decoder */
+    }
+    if (!sharpOk) {
+      const decoded = await fallbackBuffer(filePath)
+      if (decoded) {
+        fileBuffer = decoded.buffer
+        if (!width || !height) {
+          width = decoded.width
+          height = decoded.height
+        }
+      }
+    }
+  }
+
   try {
     const basePixels = await rawGreyscale(fileBuffer, 9, 8)
     const phash = dHashFromPixels(basePixels, 9, 8)

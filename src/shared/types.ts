@@ -166,6 +166,8 @@ export interface CacheEntry {
   phash: string
   phashVariants: string[]
   issue?: 'dead-video' | 'unreadable'
+  /** Which photo decoders were available when this was made (see DECODER_VERSION) */
+  decoderV?: number
 }
 
 export type SelectionRule =
