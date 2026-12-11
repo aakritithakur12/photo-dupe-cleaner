@@ -63,12 +63,19 @@ async function load(): Promise<Embedder> {
   }
 
   listener?.({ phase: 'model', done: 0, total: 0, message: 'Loading the search model…' })
-  const opts = { progress_callback, quantized: true }
+  // Each loader gets its own options object: the CLIP model loaders write the
+  // ONNX file name into it, so sharing one made the text half load the
+  // image model ("Missing the following inputs: pixel_values").
+  const opts = (extra: Record<string, string> = {}): Record<string, unknown> => ({
+    progress_callback,
+    quantized: true,
+    ...extra
+  })
   const [processor, tokenizer, visionModel, textModel] = await Promise.all([
-    t.AutoProcessor.from_pretrained(MODEL_ID, opts),
-    t.AutoTokenizer.from_pretrained(MODEL_ID, opts),
-    t.CLIPVisionModelWithProjection.from_pretrained(MODEL_ID, opts),
-    t.CLIPTextModelWithProjection.from_pretrained(MODEL_ID, opts)
+    t.AutoProcessor.from_pretrained(MODEL_ID, opts()),
+    t.AutoTokenizer.from_pretrained(MODEL_ID, opts()),
+    t.CLIPVisionModelWithProjection.from_pretrained(MODEL_ID, opts({ model_file_name: 'vision_model' })),
+    t.CLIPTextModelWithProjection.from_pretrained(MODEL_ID, opts({ model_file_name: 'text_model' }))
   ])
 
   const split = (data: Float32Array, rows: number): Float32Array[] => {
