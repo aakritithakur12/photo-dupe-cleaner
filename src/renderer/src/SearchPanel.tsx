@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type {
   PhotoSearchCopyResult,
+  PhotoSearchDone,
   PhotoSearchHit,
   PhotoSearchProgress,
   PhotoSearchResult
@@ -20,6 +21,34 @@ const PAGE = 120
 const STRENGTH_LABEL = { strong: 'Strong match', good: 'Good match', possible: 'Possible' }
 
 type Tone = 'neutral' | 'ok' | 'busy' | 'warn'
+
+/** Remembered across restarts so an interrupted search can be continued. */
+type LastSearch = {
+  query: string
+  folders: string[]
+  photosSearched: number
+  totalPhotos: number
+  finished: boolean
+}
+const LAST_KEY = 'pdc-search-last'
+
+function loadLast(): LastSearch | null {
+  try {
+    const v = JSON.parse(localStorage.getItem(LAST_KEY) ?? 'null') as LastSearch | null
+    return v && typeof v.query === 'string' && Array.isArray(v.folders) ? v : null
+  } catch {
+    return null
+  }
+}
+
+function saveLast(v: LastSearch | null): void {
+  if (v) localStorage.setItem(LAST_KEY, JSON.stringify(v))
+  else localStorage.removeItem(LAST_KEY)
+}
+
+function cleanError(message: string): string {
+  return message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+}
 
 function loadList(key: string): string[] {
   try {
@@ -63,6 +92,11 @@ export default function SearchPanel(): JSX.Element {
   const [tone, setTone] = useState<Tone>('neutral')
   const inputRef = useRef<HTMLInputElement>(null)
   const busyRef = useRef(false)
+  /** The search this window is showing; events from any other run are ignored. */
+  const runIdRef = useRef<string | null>(null)
+  const runFoldersRef = useRef<string[]>([])
+  const thresholdRef = useRef(strictnessToThreshold(STRICTNESS_DEFAULT))
+  const [last, setLast] = useState<LastSearch | null>(() => loadLast())
 
   useEffect(() => {
     localStorage.setItem('pdc-search-folders', JSON.stringify(folders))
@@ -75,14 +109,75 @@ export default function SearchPanel(): JSX.Element {
 
   useEffect(() => window.dupeApi.onSearchProgress((p) => setProgress(p)), [])
 
+  function remember(res: PhotoSearchResult, finished: boolean): void {
+    const v: LastSearch = {
+      query: res.query,
+      folders: runFoldersRef.current,
+      photosSearched: res.photosSearched,
+      totalPhotos: res.totalPhotos,
+      finished
+    }
+    saveLast(v)
+    setLast(v)
+  }
+
+  function finish(done: PhotoSearchDone): void {
+    if (!done.runId || done.runId !== runIdRef.current) return
+    runIdRef.current = null
+    busyRef.current = false
+    setBusy(false)
+    setStopping(false)
+    setProgress(null)
+    if (done.error || !done.result) {
+      announce(cleanError(done.error ?? 'Search failed.'), 'warn')
+      return
+    }
+    const res = done.result
+    setResult(res)
+    remember(res, !res.cancelled && res.photosSearched >= res.totalPhotos)
+    const count = res.hits.filter((h) => h.score >= thresholdRef.current).length
+    const what = res.terms.map((t) => `“${t}”`).join(' or ')
+    if (res.cancelled) {
+      announce(
+        `Stopped. ${res.photosSearched.toLocaleString()} of ${res.totalPhotos.toLocaleString()} photos are checked and saved - search again to continue.`,
+        'warn'
+      )
+    } else if (count) {
+      announce(
+        `Found ${count.toLocaleString()} photo${count === 1 ? '' : 's'} of ${what}. Untick any that don't belong, then copy.`,
+        'ok'
+      )
+    } else {
+      announce(`No clear matches for ${what}.`, 'warn')
+    }
+  }
+  const finishRef = useRef(finish)
+  finishRef.current = finish
+
   // Matches arrive in batches while a big folder is still being checked
-  useEffect(
-    () =>
-      window.dupeApi.onSearchPartial((partial) => {
-        if (busyRef.current) setResult(partial)
-      }),
-    []
-  )
+  useEffect(() => {
+    const offPartial = window.dupeApi.onSearchPartial((partial) => {
+      if (!partial.runId || partial.runId !== runIdRef.current) return
+      setResult(partial)
+      remember(partial, false)
+    })
+    const offDone = window.dupeApi.onSearchDone((done) => finishRef.current(done))
+    // If the window reloaded (e.g. after the laptop slept) while a search was
+    // still running in the background, pick it back up instead of losing it.
+    void window.dupeApi.searchStatus().then((st) => {
+      if (!st.running || !st.options?.runId) return
+      runIdRef.current = st.options.runId
+      runFoldersRef.current = st.options.folders
+      busyRef.current = true
+      setBusy(true)
+      setQuery(st.options.query)
+      announce(`Still searching for “${st.options.query}” - picked up where it was.`, 'busy')
+    })
+    return () => {
+      offPartial()
+      offDone()
+    }
+  }, [])
 
   function announce(message: string, t: Tone = 'neutral'): void {
     setStatus(message)
@@ -90,6 +185,7 @@ export default function SearchPanel(): JSX.Element {
   }
 
   const threshold = strictnessToThreshold(strictness)
+  thresholdRef.current = threshold
   const multiTerm = (result?.terms.length ?? 0) > 1
 
   const visible = useMemo(
@@ -126,7 +222,11 @@ export default function SearchPanel(): JSX.Element {
     return picked
   }
 
-  async function runSearch(text = query, refresh = false): Promise<void> {
+  async function runSearch(
+    text = query,
+    refresh = false,
+    searchFolders: string[] = folders
+  ): Promise<void> {
     if (busy) return
     const terms = parseSearchTerms(text)
     if (!terms.length) {
@@ -134,12 +234,15 @@ export default function SearchPanel(): JSX.Element {
       inputRef.current?.focus()
       return
     }
-    if (!folders.length) {
+    if (!searchFolders.length) {
       announce('Add a folder to search first.', 'warn')
       return
     }
     setQuery(text)
     if (!folderNameEdited) setFolderName(suggestFolderName(text))
+    const runId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    runIdRef.current = runId
+    runFoldersRef.current = searchFolders
     busyRef.current = true
     setBusy(true)
     setStopping(false)
@@ -152,31 +255,12 @@ export default function SearchPanel(): JSX.Element {
       `Searching for ${terms.map((t) => `“${t}”`).join(' or ')}… matches show up as they're found.`,
       'busy'
     )
+    // The result also arrives as a 'search-done' event; finish() handles it once.
     try {
-      const res = await window.dupeApi.searchPhotos({ folders, query: text, refresh })
-      setResult(res)
-      const count = res.hits.filter((h) => h.score >= threshold).length
-      const what = res.terms.map((t) => `“${t}”`).join(' or ')
-      if (res.cancelled) {
-        announce(
-          `Stopped. Showing matches among the ${res.photosSearched.toLocaleString()} photos checked so far - search again to continue.`,
-          'warn'
-        )
-      } else if (count) {
-        announce(
-          `Found ${count.toLocaleString()} photo${count === 1 ? '' : 's'} of ${what}. Untick any that don't belong, then copy.`,
-          'ok'
-        )
-      } else {
-        announce(`No clear matches for ${what}.`, 'warn')
-      }
+      const res = await window.dupeApi.searchPhotos({ folders: searchFolders, query: text, refresh, runId })
+      finish({ runId, result: res })
     } catch (error) {
-      announce(error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : 'Search failed.', 'warn')
-    } finally {
-      busyRef.current = false
-      setBusy(false)
-      setStopping(false)
-      setProgress(null)
+      finish({ runId, error: error instanceof Error ? error.message : 'Search failed.' })
     }
   }
 
@@ -216,7 +300,7 @@ export default function SearchPanel(): JSX.Element {
       if (res.failed.length) parts.push(`${res.failed.length.toLocaleString()} couldn't be copied`)
       announce(parts.join(' · ') + '. Originals are untouched.', res.failed.length ? 'warn' : 'ok')
     } catch (error) {
-      announce(error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : 'Copy failed.', 'warn')
+      announce(error instanceof Error ? cleanError(error.message) : 'Copy failed.', 'warn')
     } finally {
       setCopying(false)
       setProgress(null)
@@ -429,6 +513,49 @@ export default function SearchPanel(): JSX.Element {
                   Photos are checked 500 at a time. Matches show up here as soon as they're found,
                   so you can start picking while it keeps going.
                 </p>
+              </div>
+            </div>
+          ) : !result && last ? (
+            <div className="empty-state">
+              <div className="search-empty">
+                <div className="search-empty-icon" aria-hidden>
+                  ⌕
+                </div>
+                {last.finished ? (
+                  <>
+                    <h3>Your last search: “{last.query}”</h3>
+                    <p>All {last.totalPhotos.toLocaleString()} photos are checked, so this is instant.</p>
+                  </>
+                ) : (
+                  <>
+                    <h3>Your search for “{last.query}” didn't finish</h3>
+                    <p>
+                      Your progress is saved: <strong>{last.photosSearched.toLocaleString()}</strong>
+                      {last.totalPhotos ? ` of ${last.totalPhotos.toLocaleString()}` : ''} photos are
+                      already checked. Continuing picks up from there.
+                    </p>
+                  </>
+                )}
+                <div className="row" style={{ justifyContent: 'center', marginTop: 12 }}>
+                  <button
+                    className="btn btn-primary"
+                    onClick={() => {
+                      if (last.folders.length) setFolders(last.folders)
+                      void runSearch(last.query, false, last.folders.length ? last.folders : folders)
+                    }}
+                  >
+                    {last.finished ? 'Show results again' : 'Continue search'}
+                  </button>
+                  <button
+                    className="btn btn-ghost"
+                    onClick={() => {
+                      saveLast(null)
+                      setLast(null)
+                    }}
+                  >
+                    New search
+                  </button>
+                </div>
               </div>
             </div>
           ) : !result ? (

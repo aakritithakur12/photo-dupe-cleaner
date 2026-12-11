@@ -11,6 +11,7 @@ import {
   utimes,
   writeFile
 } from 'fs/promises'
+import { createHash } from 'crypto'
 import path from 'path'
 import sharp from 'sharp'
 import exifr from 'exifr'
@@ -258,6 +259,45 @@ export function forgetListing(): void {
   listingCache.clear()
 }
 
+/**
+ * The folder listing is also kept on disk, so after a restart (or the laptop
+ * sleeping) a search can pick up straight away instead of walking 80k files
+ * again first. A listing older than this is refreshed.
+ */
+export const LISTING_MAX_AGE_MS = 12 * 60 * 60 * 1000
+
+type SavedListing = { savedAt: number; key: string; photos: Array<[string, number, number]> }
+
+function listingFile(dir: string, key: string): string {
+  return path.join(dir, `listing-${createHash('sha1').update(key).digest('hex').slice(0, 16)}.json`)
+}
+
+async function loadListing(dir: string, key: string): Promise<ListedPhoto[] | null> {
+  try {
+    const saved = JSON.parse(await readFile(listingFile(dir, key), 'utf8')) as SavedListing
+    if (saved.key !== key || Date.now() - saved.savedAt > LISTING_MAX_AGE_MS) return null
+    return saved.photos.map(([p, size, mtimeMs]) => ({ path: p, size, mtimeMs }))
+  } catch {
+    return null
+  }
+}
+
+async function saveListing(dir: string, key: string, photos: ListedPhoto[]): Promise<void> {
+  try {
+    await mkdir(dir, { recursive: true })
+    const saved: SavedListing = {
+      savedAt: Date.now(),
+      key,
+      photos: photos.map((p) => [p.path, p.size, p.mtimeMs])
+    }
+    const file = listingFile(dir, key)
+    await writeFile(file + '.tmp', JSON.stringify(saved))
+    await rename(file + '.tmp', file)
+  } catch {
+    /* only a speed-up */
+  }
+}
+
 async function listPhotos(
   folders: string[],
   onFound: (n: number) => void,
@@ -354,6 +394,8 @@ export interface SearchDeps {
   onPartial?: (partial: PhotoSearchResult) => void
   isCancelled: () => boolean
   decode?: (filePath: string) => Promise<DecodedImage | null>
+  /** Where to keep folder listings between app restarts (optional). */
+  listingDir?: string
 }
 
 /** Photos fingerprinted between result updates (and disk saves). */
@@ -430,6 +472,10 @@ export async function searchPhotos(
   // 2) Which photos are in these folders?
   const key = foldersKey(options.folders)
   let photos = options.refresh ? undefined : listingCache.get(key)
+  if (!photos && !options.refresh && deps.listingDir) {
+    photos = (await loadListing(deps.listingDir, key)) ?? undefined
+    if (photos) listingCache.set(key, photos)
+  }
   if (!photos) {
     onProgress({ phase: 'listing', done: 0, total: 0, message: 'Looking through your folders…' })
     photos = await listPhotos(
@@ -443,7 +489,10 @@ export async function searchPhotos(
         }),
       isCancelled
     )
-    if (!isCancelled()) listingCache.set(key, photos)
+    if (!isCancelled()) {
+      listingCache.set(key, photos)
+      if (deps.listingDir) await saveListing(deps.listingDir, key, photos)
+    }
   }
   const allPhotos = photos
 
@@ -458,7 +507,8 @@ export async function searchPhotos(
       unreadable: scored.unreadable,
       newlyIndexed,
       cancelled: isCancelled(),
-      durationMs: Date.now() - started
+      durationMs: Date.now() - started,
+      runId: options.runId
     }
   }
 

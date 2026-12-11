@@ -14,6 +14,8 @@ import type {
   DeleteProgress,
   PhotoSearchCopyOptions,
   PhotoSearchCopyResult,
+  PhotoSearchDone,
+  PhotoSearchStatus,
   PhotoSearchOptions,
   PhotoSearchProgress,
   PhotoSearchResult,
@@ -93,6 +95,12 @@ const api = {
   searchPhotos: (options: PhotoSearchOptions): Promise<PhotoSearchResult> =>
     ipcRenderer.invoke('search-photos', options),
   cancelSearch: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('cancel-search'),
+  searchStatus: (): Promise<PhotoSearchStatus> => ipcRenderer.invoke('search-status'),
+  onSearchDone: (cb: (done: PhotoSearchDone) => void): (() => void) => {
+    const listener = (_: Electron.IpcRendererEvent, done: PhotoSearchDone): void => cb(done)
+    ipcRenderer.on('search-done', listener)
+    return () => ipcRenderer.removeListener('search-done', listener)
+  },
   copySearchMatches: (options: PhotoSearchCopyOptions): Promise<PhotoSearchCopyResult> =>
     ipcRenderer.invoke('copy-search-matches', options),
   selectSearchDestination: (): Promise<string | null> =>

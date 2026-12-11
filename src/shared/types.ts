@@ -348,8 +348,10 @@ export interface PhotoSearchOptions {
   folders: string[]
   /** What to look for. Commas mean "any of these", e.g. "apples, flowers". */
   query: string
-  /** Re-list the folders even if they were indexed earlier this session. */
+  /** Re-list the folders even if they were listed recently. */
   refresh?: boolean
+  /** Set by the UI; echoed on progress/results so stale events can be ignored. */
+  runId?: string
 }
 
 export interface PhotoSearchHit {
@@ -376,6 +378,19 @@ export interface PhotoSearchResult {
   newlyIndexed: number
   cancelled: boolean
   durationMs: number
+  runId?: string
+}
+
+/** Sent when a search ends, whichever window started it. */
+export interface PhotoSearchDone {
+  runId?: string
+  result?: PhotoSearchResult
+  error?: string
+}
+
+export interface PhotoSearchStatus {
+  running: boolean
+  options?: PhotoSearchOptions
 }
 
 export interface PhotoSearchProgress {

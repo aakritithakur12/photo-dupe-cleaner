@@ -4,6 +4,7 @@ import {
   dialog,
   ipcMain,
   Menu,
+  powerSaveBlocker,
   protocol,
   shell
 } from 'electron'
@@ -25,6 +26,7 @@ import type {
   CleanupOptions,
   PhotoSearchCopyOptions,
   PhotoSearchOptions,
+  PhotoSearchResult,
   OrganizeOptions,
   OrganizePlanItem,
   ScanOptions
@@ -189,40 +191,64 @@ ipcMain.handle('select-search-destination', async () => {
 /* ---------- Photo search ---------- */
 
 let searchIndex: SearchIndex | null = null
-let searchRunning = false
 let searchCancel = false
+let currentSearch: { options: PhotoSearchOptions; promise: Promise<PhotoSearchResult> } | null =
+  null
+
+function runPhotoSearch(options: PhotoSearchOptions): Promise<PhotoSearchResult> {
+  const dir = join(app.getPath('userData'), 'photo-search')
+  return searchPhotos(options, {
+    getEmbedder: loadClipEmbedder,
+    getIndex: async (embedder) => {
+      if (!searchIndex) {
+        searchIndex = new SearchIndex(dir, embedder.modelId, embedder.dim)
+        await searchIndex.load()
+      }
+      return searchIndex
+    },
+    listingDir: dir,
+    onProgress: (p) => mainWindow?.webContents.send('search-progress', p),
+    onPartial: (r) => mainWindow?.webContents.send('search-partial', r),
+    isCancelled: () => searchCancel
+  })
+}
 
 ipcMain.handle('search-photos', async (_event, options: PhotoSearchOptions) => {
-  if (searchRunning) throw new Error('A search is already running.')
-  searchRunning = true
+  // A newer request replaces a running one (e.g. the window reloaded mid-search)
+  if (currentSearch) {
+    searchCancel = true
+    await currentSearch.promise.catch(() => undefined)
+  }
   searchCancel = false
+  // Keep the computer from going to sleep while photos are being checked
+  const blocker = powerSaveBlocker.start('prevent-app-suspension')
+  const promise = runPhotoSearch(options)
+  currentSearch = { options, promise }
   try {
-    return await searchPhotos(options, {
-      getEmbedder: loadClipEmbedder,
-      getIndex: async (embedder) => {
-        if (!searchIndex) {
-          searchIndex = new SearchIndex(
-            join(app.getPath('userData'), 'photo-search'),
-            embedder.modelId,
-            embedder.dim
-          )
-          await searchIndex.load()
-        }
-        return searchIndex
-      },
-      onProgress: (p) => mainWindow?.webContents.send('search-progress', p),
-      onPartial: (r) => mainWindow?.webContents.send('search-partial', r),
-      isCancelled: () => searchCancel
-    })
+    const result = await promise
+    mainWindow?.webContents.send('search-done', { runId: options.runId, result })
+    return result
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    mainWindow?.webContents.send('search-done', { runId: options.runId, error: message })
+    throw error
   } finally {
-    searchRunning = false
-    searchCancel = false
+    if (powerSaveBlocker.isStarted(blocker)) powerSaveBlocker.stop(blocker)
+    if (currentSearch?.promise === promise) {
+      currentSearch = null
+      searchCancel = false
+    }
   }
 })
 
+ipcMain.handle('search-status', () => ({
+  running: !!currentSearch,
+  options: currentSearch?.options
+}))
+
 ipcMain.handle('cancel-search', () => {
-  if (searchRunning) searchCancel = true
-  return { ok: searchRunning }
+  if (currentSearch) searchCancel = true
+  return { ok: !!currentSearch }
 })
 
 ipcMain.handle('copy-search-matches', async (_event, options: PhotoSearchCopyOptions) => {
