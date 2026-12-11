@@ -1,4 +1,4 @@
 {
-  "build": 1,
-  "notes": ["Search keeps going after sleep; updates install themselves"]
+  "build": 2,
+  "notes": ["Search: choose which matches to show (Strong, Good, Possible)"]
 }

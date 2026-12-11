@@ -7,6 +7,7 @@ import type {
   PhotoSearchResult
 } from '../../shared/types'
 import {
+  type MatchStrength,
   matchStrength,
   parseSearchTerms,
   safeFolderName,
@@ -31,6 +32,21 @@ type LastSearch = {
   finished: boolean
 }
 const LAST_KEY = 'pdc-search-last'
+const KINDS_KEY = 'pdc-search-kinds'
+const ALL_KINDS: MatchStrength[] = ['strong', 'good', 'possible']
+
+function loadKinds(): Set<MatchStrength> {
+  try {
+    const v = JSON.parse(localStorage.getItem(KINDS_KEY) ?? 'null') as unknown
+    if (Array.isArray(v)) {
+      const kinds = v.filter((k): k is MatchStrength => ALL_KINDS.includes(k as MatchStrength))
+      if (kinds.length) return new Set(kinds)
+    }
+  } catch {
+    /* default below */
+  }
+  return new Set(ALL_KINDS)
+}
 
 function loadLast(): LastSearch | null {
   try {
@@ -97,6 +113,10 @@ export default function SearchPanel(): JSX.Element {
   const runFoldersRef = useRef<string[]>([])
   const thresholdRef = useRef(strictnessToThreshold(STRICTNESS_DEFAULT))
   const [last, setLast] = useState<LastSearch | null>(() => loadLast())
+  /** Which match strengths to show (and copy). Remembered between visits. */
+  const [kinds, setKinds] = useState<Set<MatchStrength>>(() => loadKinds())
+  const kindsRef = useRef(kinds)
+  kindsRef.current = kinds
 
   useEffect(() => {
     localStorage.setItem('pdc-search-folders', JSON.stringify(folders))
@@ -135,7 +155,9 @@ export default function SearchPanel(): JSX.Element {
     const res = done.result
     setResult(res)
     remember(res, !res.cancelled && res.photosSearched >= res.totalPhotos)
-    const count = res.hits.filter((h) => h.score >= thresholdRef.current).length
+    const count = res.hits.filter(
+      (h) => h.score >= thresholdRef.current && kindsRef.current.has(matchStrength(h.score))
+    ).length
     const what = res.terms.map((t) => `“${t}”`).join(' or ')
     if (res.cancelled) {
       announce(
@@ -165,7 +187,7 @@ export default function SearchPanel(): JSX.Element {
     // If the window reloaded (e.g. after the laptop slept) while a search was
     // still running in the background, pick it back up instead of losing it.
     void window.dupeApi.searchStatus().then((st) => {
-      if (!st.running || !st.options?.runId) return
+      if (!st?.running || !st.options?.runId) return
       runIdRef.current = st.options.runId
       runFoldersRef.current = st.options.folders
       busyRef.current = true
@@ -188,10 +210,37 @@ export default function SearchPanel(): JSX.Element {
   thresholdRef.current = threshold
   const multiTerm = (result?.terms.length ?? 0) > 1
 
-  const visible = useMemo(
+  /** Matches that pass the Loose-Strict slider */
+  const passing = useMemo(
     () => (result ? result.hits.filter((h) => h.score >= threshold) : []),
     [result, threshold]
   )
+  const kindCounts = useMemo(() => {
+    const c: Record<MatchStrength, number> = { strong: 0, good: 0, possible: 0 }
+    for (const h of passing) c[matchStrength(h.score)]++
+    return c
+  }, [passing])
+  /** ...and the Strong / Good / Possible filter */
+  const visible = useMemo(
+    () => passing.filter((h) => kinds.has(matchStrength(h.score))),
+    [passing, kinds]
+  )
+
+  function toggleKind(kind: MatchStrength): void {
+    setKinds((prev) => {
+      const next = new Set(prev)
+      if (next.has(kind)) next.delete(kind)
+      else next.add(kind)
+      localStorage.setItem(KINDS_KEY, JSON.stringify([...next]))
+      return next
+    })
+  }
+
+  function showAllKinds(): void {
+    const all = new Set(ALL_KINDS)
+    localStorage.setItem(KINDS_KEY, JSON.stringify(ALL_KINDS))
+    setKinds(all)
+  }
   /** Photos just below the bar - offered when nothing passes. */
   const nearMisses = useMemo(
     () =>
@@ -502,7 +551,7 @@ export default function SearchPanel(): JSX.Element {
         </div>
 
         <div className="panel-body">
-          {busy && (!result || !visible.length) ? (
+          {busy && (!result || !passing.length) ? (
             <div className="empty-state">
               <div className="search-empty">
                 <div className="search-empty-icon searching" aria-hidden>
@@ -575,6 +624,23 @@ export default function SearchPanel(): JSX.Element {
                 </p>
               </div>
             </div>
+          ) : passing.length && !visible.length ? (
+            <div className="empty-state">
+              <div className="search-empty">
+                <h3>
+                  {passing.length.toLocaleString()} match{passing.length === 1 ? ' is' : 'es are'} hidden
+                </h3>
+                <p>
+                  They're all {ALL_KINDS.filter((k) => !kinds.has(k) && kindCounts[k] > 0)
+                    .map((k) => (k === 'possible' ? 'possible matches' : `${k} matches`))
+                    .join(' or ')}
+                  , which you've turned off.
+                </p>
+                <button className="btn" onClick={() => showAllKinds()}>
+                  Show all matches
+                </button>
+              </div>
+            </div>
           ) : !visible.length ? (
             <div className="empty-state">
               <div className="search-empty">
@@ -611,10 +677,23 @@ export default function SearchPanel(): JSX.Element {
                 >
                   Untick all
                 </button>
-                <span className="search-legend">
-                  <span className="match-badge strong">Strong</span>
-                  <span className="match-badge good">Good</span>
-                  <span className="match-badge possible">Possible</span>
+                <span className="search-legend" role="group" aria-label="Show matches">
+                  <span className="search-legend-label">Show</span>
+                  {ALL_KINDS.map((k) => (
+                    <button
+                      key={k}
+                      type="button"
+                      className={`match-filter ${k}${kinds.has(k) ? ' on' : ''}`}
+                      aria-pressed={kinds.has(k)}
+                      title={kinds.has(k) ? 'Click to hide these' : 'Click to show these'}
+                      onClick={() => toggleKind(k)}
+                    >
+                      <span className="match-filter-check" aria-hidden>
+                        {kinds.has(k) ? '✓' : ''}
+                      </span>
+                      {k === 'strong' ? 'Strong' : k === 'good' ? 'Good' : 'Possible'} ({kindCounts[k].toLocaleString()})
+                    </button>
+                  ))}
                 </span>
               </div>
               <div className="search-grid">
