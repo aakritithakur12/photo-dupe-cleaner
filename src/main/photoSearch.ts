@@ -8,6 +8,7 @@ import {
   readFile,
   rename,
   stat,
+  unlink,
   utimes,
   writeFile
 } from 'fs/promises'
@@ -54,6 +55,8 @@ export interface Embedder {
 
 /** Scores below this are never returned - the UI slider filters above it. */
 export const RESULT_FLOOR = 0.18
+/** Same for "More like this" (photo-to-photo scores run higher). */
+export const IMAGE_RESULT_FLOOR = 0.6
 const MAX_RESULTS = 2000
 const BATCH = 8
 /** Icons are not photos and only add noise to results. */
@@ -423,11 +426,14 @@ function scorePhotos(
   photos: ListedPhoto[],
   index: SearchIndex,
   terms: string[],
-  termVecs: Float32Array[]
+  termVecs: Float32Array[],
+  floor = RESULT_FLOOR,
+  exclude?: string
 ): { hits: PhotoSearchHit[]; considered: number; unreadable: number } {
   const hits: PhotoSearchHit[] = []
   let unreadable = 0
   let considered = 0
+  const excludeKey = exclude ? dirKey(exclude) : null
   for (const p of photos) {
     const entry = index.get(p.path, p.size, p.mtimeMs)
     if (!entry) continue // not fingerprinted yet
@@ -445,13 +451,14 @@ function scorePhotos(
         bestTerm = terms[t]
       }
     })
-    if (best >= RESULT_FLOOR) {
+    if (best >= floor && !(excludeKey && dirKey(p.path) === excludeKey)) {
       hits.push({
         path: p.path,
         fileName: path.basename(p.path),
         size: p.size,
         score: Math.round(best * 10000) / 10000,
-        term: bestTerm
+        term: bestTerm,
+        mtimeMs: p.mtimeMs
       })
     }
   }
@@ -464,7 +471,10 @@ export async function searchPhotos(
   deps: SearchDeps
 ): Promise<PhotoSearchResult> {
   const started = Date.now()
-  const terms = parseSearchTerms(options.query)
+  const likePath = options.likePath ? path.resolve(options.likePath) : undefined
+  const terms = likePath
+    ? [`photos like ${path.basename(likePath)}`]
+    : parseSearchTerms(options.query)
   if (!terms.length) throw new Error('Type what you are looking for, like "apples" or "flowers".')
   if (!options.folders.length) throw new Error('Add at least one folder to search.')
   const decode = deps.decode ?? decodeForSearch
@@ -474,8 +484,10 @@ export async function searchPhotos(
   const embedder = await deps.getEmbedder(onProgress)
   const index = await deps.getIndex(embedder)
   const termVecs: Float32Array[] = []
-  for (const term of terms) {
-    termVecs.push(meanNormalized(await embedder.embedTexts(promptsForTerm(term))))
+  if (!likePath) {
+    for (const term of terms) {
+      termVecs.push(meanNormalized(await embedder.embedTexts(promptsForTerm(term))))
+    }
   }
 
   // 2) Which photos are in these folders?
@@ -516,10 +528,35 @@ export async function searchPhotos(
     ? photos.filter((p) => !skip.some((d) => dirKey(p.path).startsWith(d)))
     : photos
 
+  // "More like this": the photo's own fingerprint is what we look for
+  if (likePath) {
+    let vec: Float32Array | null | undefined
+    try {
+      const st = await stat(likePath)
+      vec = index.get(likePath, st.size, st.mtimeMs)?.vec
+      if (vec === undefined) {
+        const img = await decode(likePath)
+        if (img) {
+          const [v] = await embedder.embedImages([img])
+          vec = v && v.length ? normalize(v) : null
+          index.set(likePath, st.size, st.mtimeMs, vec)
+        }
+      }
+    } catch {
+      vec = null
+    }
+    if (!vec) throw new Error("Couldn't read that photo, so there's nothing to compare with.")
+    termVecs.push(vec)
+  }
+  const kind = likePath ? 'image' : 'text'
+  const floor = likePath ? IMAGE_RESULT_FLOOR : RESULT_FLOOR
+
   const build = (newlyIndexed: number): PhotoSearchResult => {
-    const scored = scorePhotos(allPhotos, index, terms, termVecs)
+    const scored = scorePhotos(allPhotos, index, terms, termVecs, floor, likePath)
     return {
-      query: options.query.trim(),
+      query: likePath ? terms[0] : options.query.trim(),
+      kind,
+      likePath,
       terms,
       hits: scored.hits,
       photosSearched: scored.considered,
@@ -664,12 +701,14 @@ export async function copyMatchesToFolder(
   onProgress?: (done: number, total: number) => void
 ): Promise<PhotoSearchCopyResult> {
   if (!options.destination) throw new Error('Choose where to put the new folder.')
-  if (!options.paths.length) throw new Error('Tick at least one photo to copy.')
+  const mode = options.mode === 'move' ? 'move' : 'copy'
+  if (!options.paths.length) throw new Error(`Tick at least one photo to ${mode}.`)
   const folder = path.join(options.destination, safeFolderName(options.folderName))
   await mkdir(folder, { recursive: true })
 
   let copied = 0
   let alreadyThere = 0
+  const moved: string[] = []
   const failed: PhotoSearchCopyResult['failed'] = []
   const paths = [...new Set(options.paths)]
 
@@ -689,8 +728,24 @@ export async function copyMatchesToFolder(
         }
         target = path.join(folder, `${base} (${n++})${ext}`)
       }
-      if (skip) {
+      if (dirKey(path.dirname(src)) === dirKey(folder)) {
+        alreadyThere++ // it's already in this folder
+      } else if (skip) {
+        // Moving, and the same photo is already there: don't delete anything
         alreadyThere++
+      } else if (mode === 'move') {
+        try {
+          await rename(src, target)
+        } catch {
+          // Different drive: copy, check, then remove the original
+          await copyFile(src, target, fsConstants.COPYFILE_EXCL)
+          await utimes(target, st.atime, st.mtime).catch(() => undefined)
+          const copiedSt = await stat(target)
+          if (copiedSt.size !== st.size) throw new Error('Copy came out a different size')
+          await unlink(src)
+        }
+        moved.push(src)
+        copied++
       } else {
         await copyFile(src, target, fsConstants.COPYFILE_EXCL)
         // Keep the original dates so the copy sorts the same way
@@ -703,5 +758,54 @@ export async function copyMatchesToFolder(
     onProgress?.(i + 1, paths.length)
   }
 
-  return { folder, copied, alreadyThere, failed }
+  return { folder, copied, alreadyThere, failed, mode, moved }
+}
+
+/** Saved folder listings are out of date after photos are moved. */
+export async function clearSavedListings(dir: string): Promise<void> {
+  listingCache.clear()
+  try {
+    for (const name of await readdir(dir)) {
+      if (/^listing-.*\.json$/.test(name)) await unlink(path.join(dir, name)).catch(() => undefined)
+    }
+  } catch {
+    /* nothing saved */
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Dates                                                               */
+/* ------------------------------------------------------------------ */
+
+const takenCache = new Map<string, number | null>()
+
+/** When each photo was taken (from the camera's EXIF data); null if unknown. */
+export async function readTakenDates(paths: string[]): Promise<Record<string, number | null>> {
+  const out: Record<string, number | null> = {}
+  const todo = paths.filter((p) => {
+    if (takenCache.has(p)) {
+      out[p] = takenCache.get(p)!
+      return false
+    }
+    return true
+  })
+  const LIMIT = 8
+  for (let i = 0; i < todo.length; i += LIMIT) {
+    await Promise.all(
+      todo.slice(i, i + LIMIT).map(async (p) => {
+        let ms: number | null = null
+        try {
+          const data = await exifr.parse(p, { pick: ['DateTimeOriginal', 'CreateDate'] })
+          const raw = data?.DateTimeOriginal ?? data?.CreateDate
+          const d = raw instanceof Date ? raw : raw ? new Date(raw) : null
+          if (d && !Number.isNaN(d.getTime()) && d.getFullYear() > 1970) ms = d.getTime()
+        } catch {
+          /* no EXIF */
+        }
+        takenCache.set(p, ms)
+        out[p] = ms
+      })
+    )
+  }
+  return out
 }

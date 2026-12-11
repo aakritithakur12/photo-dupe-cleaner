@@ -8,6 +8,7 @@ import type {
 } from '../../shared/types'
 import {
   type MatchStrength,
+  type SearchKind,
   matchStrength,
   parseSearchTerms,
   safeFolderName,
@@ -26,6 +27,8 @@ type Tone = 'neutral' | 'ok' | 'busy' | 'warn'
 /** Remembered across restarts so an interrupted search can be continued. */
 type LastSearch = {
   query: string
+  /** Set for "More like this" searches */
+  likePath?: string
   folders: string[]
   photosSearched: number
   totalPhotos: number
@@ -33,7 +36,34 @@ type LastSearch = {
 }
 const LAST_KEY = 'pdc-search-last'
 const KINDS_KEY = 'pdc-search-kinds'
+const RECENT_KEY = 'pdc-search-recent'
+const SORT_KEY = 'pdc-search-sort'
+const MODE_KEY = 'pdc-search-mode'
 const ALL_KINDS: MatchStrength[] = ['strong', 'good', 'possible']
+/** Possible matches are mostly noise, so they start hidden. */
+const DEFAULT_KINDS: MatchStrength[] = ['strong', 'good']
+type SortBy = 'best' | 'newest' | 'oldest'
+type PutMode = 'copy' | 'move'
+
+function fileNameOf(p: string): string {
+  return p.slice(Math.max(p.lastIndexOf('\\'), p.lastIndexOf('/')) + 1)
+}
+
+function stripExt(name: string): string {
+  const i = name.lastIndexOf('.')
+  return i > 0 ? name.slice(0, i) : name
+}
+
+const DATE_FMT = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
+function formatDate(ms: number | undefined): string {
+  return ms ? DATE_FMT.format(new Date(ms)) : ''
+}
+
+/** "of “apples” or “pears”" / "like IMG_4821.jpg" */
+function describe(res: { kind?: SearchKind; likePath?: string; terms: string[] }): string {
+  if (res.kind === 'image' && res.likePath) return `like ${fileNameOf(res.likePath)}`
+  return 'of ' + res.terms.map((t) => `“${t}”`).join(' or ')
+}
 
 function loadKinds(): Set<MatchStrength> {
   try {
@@ -45,7 +75,7 @@ function loadKinds(): Set<MatchStrength> {
   } catch {
     /* default below */
   }
-  return new Set(ALL_KINDS)
+  return new Set(DEFAULT_KINDS)
 }
 
 function loadLast(): LastSearch | null {
@@ -94,6 +124,19 @@ export default function SearchPanel(): JSX.Element {
   const [folderName, setFolderName] = useState('')
   const [folderNameEdited, setFolderNameEdited] = useState(false)
   const [strictness, setStrictness] = useState(STRICTNESS_DEFAULT)
+  const [recent, setRecent] = useState<string[]>(() => loadList(RECENT_KEY))
+  const [sortBy, setSortBy] = useState<SortBy>(() => {
+    const v = localStorage.getItem(SORT_KEY)
+    return v === 'newest' || v === 'oldest' ? v : 'best'
+  })
+  const [year, setYear] = useState<number | null>(null)
+  const [putMode, setPutMode] = useState<PutMode>(() =>
+    localStorage.getItem(MODE_KEY) === 'move' ? 'move' : 'copy'
+  )
+  /** When each photo was taken (looked up after matches arrive) */
+  const [dates, setDates] = useState<Map<string, number | null>>(() => new Map())
+  const datesAsked = useRef(new Set<string>())
+  const datesGot = useRef(new Set<string>())
 
   const [busy, setBusy] = useState(false)
   const [stopping, setStopping] = useState(false)
@@ -112,6 +155,7 @@ export default function SearchPanel(): JSX.Element {
   const runIdRef = useRef<string | null>(null)
   const runFoldersRef = useRef<string[]>([])
   const thresholdRef = useRef(strictnessToThreshold(STRICTNESS_DEFAULT))
+  const likeRef = useRef<string | undefined>(undefined)
   const [last, setLast] = useState<LastSearch | null>(() => loadLast())
   /** Which match strengths to show (and copy). Remembered between visits. */
   const [kinds, setKinds] = useState<Set<MatchStrength>>(() => loadKinds())
@@ -132,6 +176,7 @@ export default function SearchPanel(): JSX.Element {
   function remember(res: PhotoSearchResult, finished: boolean): void {
     const v: LastSearch = {
       query: res.query,
+      likePath: res.likePath,
       folders: runFoldersRef.current,
       photosSearched: res.photosSearched,
       totalPhotos: res.totalPhotos,
@@ -155,10 +200,12 @@ export default function SearchPanel(): JSX.Element {
     const res = done.result
     setResult(res)
     remember(res, !res.cancelled && res.photosSearched >= res.totalPhotos)
+    const kind = res.kind ?? 'text'
+    const bar = strictnessToThreshold(strictnessRef.current, kind)
     const count = res.hits.filter(
-      (h) => h.score >= thresholdRef.current && kindsRef.current.has(matchStrength(h.score))
+      (h) => h.score >= bar && kindsRef.current.has(matchStrength(h.score, kind))
     ).length
-    const what = res.terms.map((t) => `“${t}”`).join(' or ')
+    const what = describe(res)
     if (res.cancelled) {
       announce(
         `Stopped. ${res.photosSearched.toLocaleString()} of ${res.totalPhotos.toLocaleString()} photos are checked and saved - search again to continue.`,
@@ -166,11 +213,11 @@ export default function SearchPanel(): JSX.Element {
       )
     } else if (count) {
       announce(
-        `Found ${count.toLocaleString()} photo${count === 1 ? '' : 's'} of ${what}. Untick any that don't belong, then copy.`,
+        `Found ${count.toLocaleString()} photo${count === 1 ? '' : 's'} ${what}. Untick any that don't belong.`,
         'ok'
       )
     } else {
-      announce(`No clear matches for ${what}.`, 'warn')
+      announce(`No clear matches ${what}.`, 'warn')
     }
   }
   const finishRef = useRef(finish)
@@ -190,10 +237,16 @@ export default function SearchPanel(): JSX.Element {
       if (!st?.running || !st.options?.runId) return
       runIdRef.current = st.options.runId
       runFoldersRef.current = st.options.folders
+      likeRef.current = st.options.likePath
       busyRef.current = true
       setBusy(true)
-      setQuery(st.options.query)
-      announce(`Still searching for “${st.options.query}” - picked up where it was.`, 'busy')
+      if (!st.options.likePath) setQuery(st.options.query)
+      announce(
+        st.options.likePath
+          ? `Still looking for photos like ${fileNameOf(st.options.likePath)} - picked up where it was.`
+          : `Still searching for “${st.options.query}” - picked up where it was.`,
+        'busy'
+      )
     })
     return () => {
       offPartial()
@@ -206,9 +259,49 @@ export default function SearchPanel(): JSX.Element {
     setTone(t)
   }
 
-  const threshold = strictnessToThreshold(strictness)
+  const searchKind: SearchKind = result?.kind ?? 'text'
+  const threshold = strictnessToThreshold(strictness, searchKind)
   thresholdRef.current = threshold
-  const multiTerm = (result?.terms.length ?? 0) > 1
+  const strictnessRef = useRef(strictness)
+  strictnessRef.current = strictness
+  const multiTerm = searchKind === 'text' && (result?.terms.length ?? 0) > 1
+  const strengthOf = (h: PhotoSearchHit): MatchStrength => matchStrength(h.score, searchKind)
+  const dateOf = (h: PhotoSearchHit): number | undefined => dates.get(h.path) ?? h.mtimeMs
+
+  // Look up when each matching photo was taken (camera date), a few hundred at a time
+  useEffect(() => {
+    if (!result) return
+    const todo = result.hits.map((h) => h.path).filter((p) => !datesAsked.current.has(p))
+    if (!todo.length) return
+    todo.forEach((p) => datesAsked.current.add(p))
+    let alive = true
+    void (async () => {
+      for (let i = 0; i < todo.length && alive; i += 300) {
+        try {
+          const got = await window.dupeApi.photoDates(todo.slice(i, i + 300))
+          if (!alive) return
+          setDates((prev) => {
+            const next = new Map(prev)
+            for (const [p, ms] of Object.entries(got)) {
+              next.set(p, ms)
+              datesGot.current.add(p)
+            }
+            return next
+          })
+        } catch {
+          /* file dates are used instead */
+        }
+      }
+    })()
+    return () => {
+      alive = false
+      // Anything not fetched yet can be asked for again next time
+      todo.forEach((p) => {
+        if (!datesGot.current.has(p)) datesAsked.current.delete(p)
+      })
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [result])
 
   /** Matches that pass the Loose-Strict slider */
   const passing = useMemo(
@@ -217,14 +310,64 @@ export default function SearchPanel(): JSX.Element {
   )
   const kindCounts = useMemo(() => {
     const c: Record<MatchStrength, number> = { strong: 0, good: 0, possible: 0 }
-    for (const h of passing) c[matchStrength(h.score)]++
+    for (const h of passing) c[matchStrength(h.score, searchKind)]++
     return c
-  }, [passing])
-  /** ...and the Strong / Good / Possible filter */
-  const visible = useMemo(
-    () => passing.filter((h) => kinds.has(matchStrength(h.score))),
-    [passing, kinds]
-  )
+  }, [passing, searchKind])
+  /** Years the matches are from, newest first */
+  const years = useMemo(() => {
+    const c = new Map<number, number>()
+    for (const h of passing) {
+      const ms = dates.get(h.path) ?? h.mtimeMs
+      if (!ms) continue
+      const y = new Date(ms).getFullYear()
+      c.set(y, (c.get(y) ?? 0) + 1)
+    }
+    return [...c.entries()].sort((a, b) => b[0] - a[0])
+  }, [passing, dates])
+  /** ...and the Strong / Good / Possible filter, year and sort order */
+  const visible = useMemo(() => {
+    let list = passing.filter((h) => kinds.has(matchStrength(h.score, searchKind)))
+    if (year != null) {
+      list = list.filter((h) => {
+        const ms = dates.get(h.path) ?? h.mtimeMs
+        return !!ms && new Date(ms).getFullYear() === year
+      })
+    }
+    if (sortBy !== 'best') {
+      const t = (h: PhotoSearchHit): number => dates.get(h.path) ?? h.mtimeMs ?? 0
+      list = [...list].sort((a, b) => (sortBy === 'newest' ? t(b) - t(a) : t(a) - t(b)))
+    }
+    return list
+  }, [passing, kinds, searchKind, year, sortBy, dates])
+  const hiddenByYear = year != null && !visible.length && passing.some((h) => kinds.has(strengthOf(h)))
+
+  function changeSort(v: SortBy): void {
+    setSortBy(v)
+    localStorage.setItem(SORT_KEY, v)
+  }
+
+  function changeMode(v: PutMode): void {
+    setPutMode(v)
+    localStorage.setItem(MODE_KEY, v)
+  }
+
+  function rememberRecent(text: string): void {
+    const t = text.trim()
+    if (!t) return
+    setRecent((prev) => {
+      const next = [t, ...prev.filter((x) => x.toLowerCase() !== t.toLowerCase())].slice(0, 8)
+      localStorage.setItem(RECENT_KEY, JSON.stringify(next))
+      return next
+    })
+  }
+
+  function forgetRecent(text: string): void {
+    setRecent((prev) => {
+      const next = prev.filter((x) => x !== text)
+      localStorage.setItem(RECENT_KEY, JSON.stringify(next))
+      return next
+    })
+  }
 
   function toggleKind(kind: MatchStrength): void {
     setKinds((prev) => {
@@ -245,16 +388,21 @@ export default function SearchPanel(): JSX.Element {
   const nearMisses = useMemo(
     () =>
       result
-        ? result.hits.filter((h) => h.score < threshold && h.score >= strictnessToThreshold(0))
-            .length
+        ? result.hits.filter(
+            (h) => h.score < threshold && h.score >= strictnessToThreshold(0, searchKind)
+          ).length
         : 0,
-    [result, threshold]
+    [result, threshold, searchKind]
   )
   const selected = useMemo(() => visible.filter((h) => !unticked.has(h.path)), [visible, unticked])
   const selectedBytes = useMemo(() => selected.reduce((s, h) => s + h.size, 0), [selected])
   const effectiveFolderName = safeFolderName(folderName || suggestFolderName(query))
 
-  useEffect(() => setShown(PAGE), [threshold, result])
+  useEffect(() => setShown(PAGE), [threshold, result, year, sortBy])
+  // A year with no matches left (new search) falls back to "Any year"
+  useEffect(() => {
+    if (year != null && !busy && result && !years.some(([y]) => y === year)) setYear(null)
+  }, [years, year, busy, result])
 
   async function addFolders(): Promise<void> {
     const picked = await window.dupeApi.selectFolders()
@@ -274,11 +422,12 @@ export default function SearchPanel(): JSX.Element {
   async function runSearch(
     text = query,
     refresh = false,
-    searchFolders: string[] = folders
+    searchFolders: string[] = folders,
+    likePath?: string
   ): Promise<void> {
-    if (busy) return
+    if (busyRef.current) return
     const terms = parseSearchTerms(text)
-    if (!terms.length) {
+    if (!likePath && !terms.length) {
       announce('Type what you are looking for, like "apples" or "flowers".', 'warn')
       inputRef.current?.focus()
       return
@@ -287,8 +436,14 @@ export default function SearchPanel(): JSX.Element {
       announce('Add a folder to search first.', 'warn')
       return
     }
-    setQuery(text)
-    if (!folderNameEdited) setFolderName(suggestFolderName(text))
+    if (likePath) {
+      if (!folderNameEdited) setFolderName(safeFolderName(`Like ${stripExt(fileNameOf(likePath))}`))
+    } else {
+      setQuery(text)
+      rememberRecent(text)
+      if (!folderNameEdited) setFolderName(suggestFolderName(text))
+    }
+    likeRef.current = likePath
     const runId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
     runIdRef.current = runId
     runFoldersRef.current = searchFolders
@@ -300,17 +455,33 @@ export default function SearchPanel(): JSX.Element {
     setLastCopy(null)
     setResult(null)
     setUnticked(new Set())
+    setYear(null)
     announce(
-      `Searching for ${terms.map((t) => `“${t}”`).join(' or ')}… matches show up as they're found.`,
+      likePath
+        ? `Looking for photos like ${fileNameOf(likePath)}… matches show up as they're found.`
+        : `Searching for ${terms.map((t) => `“${t}”`).join(' or ')}… matches show up as they're found.`,
       'busy'
     )
     // The result also arrives as a 'search-done' event; finish() handles it once.
     try {
-      const res = await window.dupeApi.searchPhotos({ folders: searchFolders, query: text, refresh, runId })
+      const res = await window.dupeApi.searchPhotos({
+        folders: searchFolders,
+        query: likePath ? '' : text,
+        refresh,
+        runId,
+        likePath
+      })
       finish({ runId, result: res })
     } catch (error) {
       finish({ runId, error: error instanceof Error ? error.message : 'Search failed.' })
     }
+  }
+
+  function findLike(path: string): void {
+    // Look where the current results came from, plus the photo's own folder
+    const base = runFoldersRef.current.length ? runFoldersRef.current : folders
+    const inside = base.some((f) => path.toLowerCase().startsWith(f.toLowerCase().replace(/[\\/]+$/, '') ))
+    void runSearch('', false, inside ? base : [...base, parentOf(path)], path)
   }
 
   async function stop(): Promise<void> {
@@ -335,21 +506,42 @@ export default function SearchPanel(): JSX.Element {
       dest = (await pickDestination()) ?? ''
       if (!dest) return
     }
+    const moving = putMode === 'move'
     setCopying(true)
-    announce(`Copying ${selected.length.toLocaleString()} photos into “${effectiveFolderName}”…`, 'busy')
+    announce(
+      `${moving ? 'Moving' : 'Copying'} ${selected.length.toLocaleString()} photos into “${effectiveFolderName}”…`,
+      'busy'
+    )
     try {
       const res = await window.dupeApi.copySearchMatches({
         paths: selected.map((h) => h.path),
         destination: dest,
-        folderName: effectiveFolderName
+        folderName: effectiveFolderName,
+        mode: putMode
       })
       setLastCopy(res)
-      const parts = [`Copied ${res.copied.toLocaleString()} photo${res.copied === 1 ? '' : 's'} into ${res.folder}`]
+      const n = res.copied
+      const parts = [
+        `${moving ? 'Moved' : 'Copied'} ${n.toLocaleString()} photo${n === 1 ? '' : 's'} into ${res.folder}`
+      ]
       if (res.alreadyThere) parts.push(`${res.alreadyThere.toLocaleString()} were already there`)
-      if (res.failed.length) parts.push(`${res.failed.length.toLocaleString()} couldn't be copied`)
-      announce(parts.join(' · ') + '. Originals are untouched.', res.failed.length ? 'warn' : 'ok')
+      if (res.failed.length)
+        parts.push(`${res.failed.length.toLocaleString()} couldn't be ${moving ? 'moved' : 'copied'}`)
+      announce(
+        parts.join(' · ') + (moving ? '.' : '. Originals are untouched.'),
+        res.failed.length ? 'warn' : 'ok'
+      )
+      // Moved photos aren't where the results say any more
+      if (res.moved?.length) {
+        const gone = new Set(res.moved)
+        setResult((prev) => (prev ? { ...prev, hits: prev.hits.filter((h) => !gone.has(h.path)) } : prev))
+        setPreview(null)
+      }
     } catch (error) {
-      announce(error instanceof Error ? cleanError(error.message) : 'Copy failed.', 'warn')
+      announce(
+        error instanceof Error ? cleanError(error.message) : moving ? 'Move failed.' : 'Copy failed.',
+        'warn'
+      )
     } finally {
       setCopying(false)
       setProgress(null)
@@ -434,6 +626,36 @@ export default function SearchPanel(): JSX.Element {
               />
             </div>
             <div className="search-hint">Separate with commas to find any of several things.</div>
+            {recent.length ? (
+              <>
+                <div className="search-chips-label">Recent</div>
+                <div className="search-suggestions">
+                  {recent.map((r) => (
+                    <span key={r} className="chip chip-recent">
+                      <button
+                        type="button"
+                        className="chip-recent-go"
+                        disabled={busy}
+                        title={`Search for “${r}” again`}
+                        onClick={() => void runSearch(r)}
+                      >
+                        {r}
+                      </button>
+                      <button
+                        type="button"
+                        className="chip-recent-x"
+                        aria-label={`Remove “${r}” from recent searches`}
+                        title="Remove"
+                        onClick={() => forgetRecent(r)}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+                <div className="search-chips-label">Ideas</div>
+              </>
+            ) : null}
             <div className="search-suggestions">
               {SUGGESTIONS.map((s) => (
                 <button
@@ -482,7 +704,27 @@ export default function SearchPanel(): JSX.Element {
           )}
 
           <div className="search-copy-box">
-            <div className="search-copy-title">Copy matches to a new folder</div>
+            <div className="search-copy-title">Put matches in a new folder</div>
+            <div className="search-mode" role="radiogroup" aria-label="Copy or move">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={putMode === 'copy'}
+                className={putMode === 'copy' ? 'on' : ''}
+                onClick={() => changeMode('copy')}
+              >
+                Copy
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={putMode === 'move'}
+                className={putMode === 'move' ? 'on' : ''}
+                onClick={() => changeMode('move')}
+              >
+                Move
+              </button>
+            </div>
             <div className="field">
               <label htmlFor="search-folder-name">Folder name</label>
               <input
@@ -513,12 +755,16 @@ export default function SearchPanel(): JSX.Element {
                 </button>
               </div>
             </div>
-            {destination && (folderName || query) ? (
+            {destination && (folderName || query || result) ? (
               <div className="search-dest-preview" title={joinPath(destination, effectiveFolderName)}>
                 → {joinPath(destination, effectiveFolderName)}
               </div>
             ) : null}
-            <p className="search-hint">Photos are copied. Your originals stay where they are.</p>
+            <p className="search-hint">
+              {putMode === 'copy'
+                ? 'Photos are copied. Your originals stay where they are.'
+                : 'Photos are moved out of where they are now into the new folder. Nothing is deleted.'}
+            </p>
           </div>
         </div>
       </section>
@@ -528,6 +774,11 @@ export default function SearchPanel(): JSX.Element {
           <h2>Results</h2>
           {result ? (
             <span className="search-summary">
+              {result.kind === 'image' && result.likePath ? (
+                <>
+                  Like <strong>{fileNameOf(result.likePath)}</strong> ·{' '}
+                </>
+              ) : null}
               {visible.length.toLocaleString()} match{visible.length === 1 ? '' : 'es'} in{' '}
               {result.photosSearched < result.totalPhotos
                 ? `${result.photosSearched.toLocaleString()} of ${result.totalPhotos.toLocaleString()}`
@@ -536,7 +787,14 @@ export default function SearchPanel(): JSX.Element {
             </span>
           ) : null}
           {result && result.hits.length ? (
-            <label className="search-strictness" title="How closely a photo must match your words">
+            <label
+              className="search-strictness"
+              title={
+                searchKind === 'image'
+                  ? 'How closely a photo must look like yours'
+                  : 'How closely a photo must match your words'
+              }
+            >
               <span>Loose</span>
               <input
                 type="range"
@@ -590,7 +848,12 @@ export default function SearchPanel(): JSX.Element {
                     className="btn btn-primary"
                     onClick={() => {
                       if (last.folders.length) setFolders(last.folders)
-                      void runSearch(last.query, false, last.folders.length ? last.folders : folders)
+                      void runSearch(
+                        last.query,
+                        false,
+                        last.folders.length ? last.folders : folders,
+                        last.likePath
+                      )
                     }}
                   >
                     {last.finished ? 'Show results again' : 'Continue search'}
@@ -624,6 +887,15 @@ export default function SearchPanel(): JSX.Element {
                 </p>
               </div>
             </div>
+          ) : hiddenByYear ? (
+            <div className="empty-state">
+              <div className="search-empty">
+                <h3>No matches from {year}</h3>
+                <button className="btn" onClick={() => setYear(null)}>
+                  Show every year
+                </button>
+              </div>
+            </div>
           ) : passing.length && !visible.length ? (
             <div className="empty-state">
               <div className="search-empty">
@@ -644,9 +916,7 @@ export default function SearchPanel(): JSX.Element {
           ) : !visible.length ? (
             <div className="empty-state">
               <div className="search-empty">
-                <h3>
-                  No photos of {result.terms.map((t) => `“${t}”`).join(' or ')} found
-                </h3>
+                <h3>No photos {describe(result)} found</h3>
                 {nearMisses > 0 ? (
                   <>
                     <p>
@@ -677,6 +947,31 @@ export default function SearchPanel(): JSX.Element {
                 >
                   Untick all
                 </button>
+                <select
+                  className="search-select"
+                  aria-label="Sort"
+                  value={sortBy}
+                  onChange={(e) => changeSort(e.target.value as SortBy)}
+                >
+                  <option value="best">Best match first</option>
+                  <option value="newest">Newest first</option>
+                  <option value="oldest">Oldest first</option>
+                </select>
+                {years.length > 1 || year != null ? (
+                  <select
+                    className="search-select"
+                    aria-label="Year"
+                    value={year ?? ''}
+                    onChange={(e) => setYear(e.target.value ? Number(e.target.value) : null)}
+                  >
+                    <option value="">Any year</option>
+                    {years.map(([y, n]) => (
+                      <option key={y} value={y}>
+                        {y} ({n.toLocaleString()})
+                      </option>
+                    ))}
+                  </select>
+                ) : null}
                 <span className="search-legend" role="group" aria-label="Show matches">
                   <span className="search-legend-label">Show</span>
                   {ALL_KINDS.map((k) => (
@@ -701,10 +996,14 @@ export default function SearchPanel(): JSX.Element {
                   <SearchCard
                     key={hit.path}
                     hit={hit}
+                    kind={searchKind}
+                    date={dateOf(hit)}
                     ticked={!unticked.has(hit.path)}
                     showTerm={multiTerm}
+                    busy={busy}
                     onToggle={() => toggle(hit.path)}
                     onOpen={() => setPreview(i)}
+                    onLike={() => findLike(hit.path)}
                   />
                 ))}
               </div>
@@ -722,7 +1021,7 @@ export default function SearchPanel(): JSX.Element {
         <div className="footer" style={{ margin: 12 }}>
           <div className={`footer-left status-${tone}`}>{status}</div>
           <div className="row search-footer-actions">
-            {lastCopy && lastCopy.copied + lastCopy.alreadyThere > 0 ? (
+            {lastCopy && lastCopy.copied + lastCopy.alreadyThere > 0 && !copying ? (
               <button
                 className="btn"
                 onClick={() => void window.dupeApi.openFolder(lastCopy.folder)}
@@ -742,10 +1041,12 @@ export default function SearchPanel(): JSX.Element {
               onClick={() => void copySelected()}
             >
               {copying
-                ? 'Copying…'
+                ? putMode === 'move'
+                  ? 'Moving…'
+                  : 'Copying…'
                 : selected.length
-                  ? `Copy ${selected.length.toLocaleString()} to “${effectiveFolderName}”`
-                  : 'Copy to new folder'}
+                  ? `${putMode === 'move' ? 'Move' : 'Copy'} ${selected.length.toLocaleString()} to “${effectiveFolderName}”`
+                  : `${putMode === 'move' ? 'Move' : 'Copy'} to new folder`}
             </button>
           </div>
         </div>
@@ -754,6 +1055,14 @@ export default function SearchPanel(): JSX.Element {
       {preview != null && visible[preview] ? (
         <SearchPreview
           hit={visible[preview]}
+          kind={searchKind}
+          date={dateOf(visible[preview])}
+          busy={busy}
+          onLike={() => {
+            const p = visible[preview].path
+            setPreview(null)
+            findLike(p)
+          }}
           index={preview}
           total={visible.length}
           ticked={!unticked.has(visible[preview].path)}
@@ -769,18 +1078,26 @@ export default function SearchPanel(): JSX.Element {
 
 function SearchCard({
   hit,
+  kind,
+  date,
   ticked,
   showTerm,
+  busy,
   onToggle,
-  onOpen
+  onOpen,
+  onLike
 }: {
   hit: PhotoSearchHit
+  kind: SearchKind
+  date?: number
   ticked: boolean
   showTerm: boolean
+  busy: boolean
   onToggle: () => void
   onOpen: () => void
+  onLike: () => void
 }): JSX.Element {
-  const strength = matchStrength(hit.score)
+  const strength = matchStrength(hit.score, kind)
   return (
     <div className={`search-card${ticked ? ' ticked' : ' unticked'}`}>
       <Thumb path={hit.path} focus="center" onOpen={onOpen} />
@@ -790,7 +1107,21 @@ function SearchCard({
       <span className={`match-badge ${strength}`}>{STRENGTH_LABEL[strength]}</span>
       <div className="search-card-body" title={hit.path}>
         <div className="name">{hit.fileName}</div>
-        {showTerm ? <div className="search-term">{hit.term}</div> : null}
+        <div className="search-card-meta">
+          <span className="search-card-date">
+            {date ? formatDate(date) : ''}
+            {showTerm ? <span className="search-term"> · {hit.term}</span> : null}
+          </span>
+          <button
+            type="button"
+            className="search-like"
+            disabled={busy}
+            title="Find more photos that look like this one"
+            onClick={onLike}
+          >
+            More like this
+          </button>
+        </div>
       </div>
     </div>
   )
@@ -798,6 +1129,10 @@ function SearchCard({
 
 function SearchPreview({
   hit,
+  kind,
+  date,
+  busy,
+  onLike,
   index,
   total,
   ticked,
@@ -807,6 +1142,10 @@ function SearchPreview({
   onClose
 }: {
   hit: PhotoSearchHit
+  kind: SearchKind
+  date?: number
+  busy: boolean
+  onLike: () => void
   index: number
   total: number
   ticked: boolean
@@ -835,14 +1174,17 @@ function SearchPreview({
     }
   }, [hit.path])
 
-  const strength = matchStrength(hit.score)
+  const strength = matchStrength(hit.score, kind)
   return (
     <div className="lightbox" onClick={onClose}>
       <div className="lightbox-panel search-preview" onClick={(e) => e.stopPropagation()}>
         <div className="lightbox-top">
           <div>
             <strong>{hit.fileName}</strong>
-            <div className="empty-hint">{hit.path}</div>
+            <div className="empty-hint">
+              {date ? `${formatDate(date)} · ` : ''}
+              {hit.path}
+            </div>
           </div>
           <div className="row search-footer-actions">
             <span className={`match-badge ${strength}`}>{STRENGTH_LABEL[strength]}</span>
@@ -877,6 +1219,9 @@ function SearchPreview({
           <div className="row">
             <button className="btn" onClick={() => void window.dupeApi.showInFolder(hit.path)}>
               Show in folder
+            </button>
+            <button className="btn" disabled={busy} onClick={onLike}>
+              More like this
             </button>
             <button className={`btn${ticked ? '' : ' btn-primary'}`} onClick={onToggle}>
               {ticked ? 'Skip this one' : 'Include this one'}

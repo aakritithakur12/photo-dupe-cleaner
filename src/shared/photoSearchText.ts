@@ -42,14 +42,31 @@ export function suggestFolderName(query: string): string {
  * around 0.15-0.22.
  */
 export const STRICTNESS_DEFAULT = 45
-export function strictnessToThreshold(strictness: number): number {
+export type SearchKind = 'text' | 'image'
+
+/**
+ * Photo-to-photo scores ("More like this") run much higher than words-to-photo:
+ * near-identical shots are ~0.95, the same kind of scene ~0.80-0.90.
+ */
+export function strictnessToThreshold(strictness: number, kind: SearchKind = 'text'): number {
   const s = Math.min(100, Math.max(0, strictness))
+  if (kind === 'image') return 0.7 + (s / 100) * 0.2
   return 0.2 + (s / 100) * 0.1
 }
 
 export type MatchStrength = 'strong' | 'good' | 'possible'
-export function matchStrength(score: number): MatchStrength {
+export function matchStrength(score: number, kind: SearchKind = 'text'): MatchStrength {
+  if (kind === 'image') {
+    if (score >= 0.88) return 'strong'
+    if (score >= 0.8) return 'good'
+    return 'possible'
+  }
   if (score >= 0.29) return 'strong'
   if (score >= 0.26) return 'good'
   return 'possible'
+}
+
+/** Best photo date: when it was taken if known, else when the file last changed. */
+export function photoYear(ms: number): number {
+  return new Date(ms).getFullYear()
 }

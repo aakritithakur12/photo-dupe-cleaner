@@ -2204,3 +2204,126 @@ button {
   opacity: 1;
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
+
+/* Recent searches */
+.search-chips-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin: 10px 0 -2px;
+}
+
+.chip.chip-recent {
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  overflow: hidden;
+}
+
+.chip-recent-go,
+.chip-recent-x {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.chip-recent-go {
+  padding: 5px 4px 5px 12px;
+}
+
+.chip-recent-x {
+  padding: 5px 9px 5px 5px;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1;
+}
+
+.chip-recent-x:hover {
+  color: var(--danger, #b42318);
+}
+
+/* Copy / Move switch */
+.search-mode {
+  display: flex;
+  padding: 3px;
+  margin-bottom: 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: white;
+}
+
+.search-mode button {
+  flex: 1;
+  border: 0;
+  border-radius: 6px;
+  padding: 6px 0;
+  background: transparent;
+  color: var(--muted);
+  font-weight: 700;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.search-mode button.on {
+  background: var(--accent);
+  color: white;
+}
+
+/* Sort / year pickers */
+.search-select {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 5px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  background: white;
+  cursor: pointer;
+}
+
+/* Card: date + More like this */
+.search-card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 2px;
+  min-height: 18px;
+}
+
+.search-card-date {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.search-card-date .search-term {
+  margin: 0;
+}
+
+.search-like {
+  flex-shrink: 0;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.search-like:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.search-like:disabled {
+  color: var(--muted);
+  opacity: 0.5;
+  cursor: default;
+}

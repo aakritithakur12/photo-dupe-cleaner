@@ -1,4 +1,10 @@
 {
-  "build": 2,
-  "notes": ["Search: choose which matches to show (Strong, Good, Possible)"]
+  "build": 3,
+  "notes": [
+    "More like this: find photos that look like one you pick",
+    "Dates on photos, sort newest/oldest, pick a year",
+    "Move instead of copy",
+    "Recent searches",
+    "Possible matches hidden to start"
+  ]
 }

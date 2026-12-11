@@ -103,6 +103,8 @@ const api = {
   },
   copySearchMatches: (options: PhotoSearchCopyOptions): Promise<PhotoSearchCopyResult> =>
     ipcRenderer.invoke('copy-search-matches', options),
+  photoDates: (paths: string[]): Promise<Record<string, number | null>> =>
+    ipcRenderer.invoke('photo-dates', paths),
   selectSearchDestination: (): Promise<string | null> =>
     ipcRenderer.invoke('select-search-destination'),
   openFolder: (folderPath: string): Promise<{ ok: boolean }> =>

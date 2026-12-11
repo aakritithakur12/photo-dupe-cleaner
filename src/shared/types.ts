@@ -352,6 +352,8 @@ export interface PhotoSearchOptions {
   refresh?: boolean
   /** Set by the UI; echoed on progress/results so stale events can be ignored. */
   runId?: string
+  /** "More like this": find photos that look like this one instead of using words. */
+  likePath?: string
 }
 
 export interface PhotoSearchHit {
@@ -362,10 +364,15 @@ export interface PhotoSearchHit {
   score: number
   /** Which search term matched best (relevant when the query has commas). */
   term: string
+  /** File modified time (the date taken is looked up separately). */
+  mtimeMs: number
 }
 
 export interface PhotoSearchResult {
   query: string
+  /** 'image' for "More like this" searches (scores run higher than for words). */
+  kind?: 'text' | 'image'
+  likePath?: string
   terms: string[]
   hits: PhotoSearchHit[]
   /** Photos checked so far (all of them once fingerprinting is finished) */
@@ -404,6 +411,8 @@ export interface PhotoSearchCopyOptions {
   paths: string[]
   destination: string
   folderName: string
+  /** 'move' takes the photos out of where they were. Default 'copy'. */
+  mode?: 'copy' | 'move'
 }
 
 export interface PhotoSearchCopyResult {
@@ -411,6 +420,9 @@ export interface PhotoSearchCopyResult {
   copied: number
   /** Same file was already in the folder (copied by an earlier search) */
   alreadyThere: number
+  mode?: 'copy' | 'move'
+  /** Photos that are no longer where they were (moved) */
+  moved?: string[]
   failed: { path: string; error: string }[]
 }
 

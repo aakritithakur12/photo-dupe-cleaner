@@ -23,7 +23,9 @@ import {
   loadCreatedFolders,
   rememberCreatedFolder,
   searchPhotos,
-  SearchIndex
+  SearchIndex,
+  clearSavedListings,
+  readTakenDates
 } from './photoSearch'
 import { loadClipEmbedder } from './clipEmbedder'
 import {
@@ -279,20 +281,21 @@ ipcMain.handle('cancel-search', () => {
 })
 
 ipcMain.handle('copy-search-matches', async (_event, options: PhotoSearchCopyOptions) => {
+  const moving = options.mode === 'move'
   const result = await copyMatchesToFolder(options, (done, total) => {
     mainWindow?.webContents.send('search-progress', {
       phase: 'searching',
       done,
       total,
-      message: `Copying ${done.toLocaleString()} of ${total.toLocaleString()}…`
+      message: `${moving ? 'Moving' : 'Copying'} ${done.toLocaleString()} of ${total.toLocaleString()}…`
     })
   })
-  await rememberCreatedFolder(join(app.getPath('userData'), 'photo-search'), result.folder).catch(
-    () => undefined
-  )
+  const searchDir = join(app.getPath('userData'), 'photo-search')
+  await rememberCreatedFolder(searchDir, result.folder).catch(() => undefined)
+  if (moving && result.copied) await clearSavedListings(searchDir)
   await appendActivity({
     kind: 'organize',
-    mode: 'copy',
+    mode: moving ? 'move' : 'copy',
     attempted: options.paths.length,
     succeeded: result.copied,
     failed: result.failed.length,
@@ -302,6 +305,10 @@ ipcMain.handle('copy-search-matches', async (_event, options: PhotoSearchCopyOpt
   mainWindow?.webContents.send('activity-updated')
   return result
 })
+
+ipcMain.handle('photo-dates', async (_event, paths: string[]) =>
+  readTakenDates(Array.isArray(paths) ? paths.slice(0, 2000) : [])
+)
 
 ipcMain.handle('open-folder', async (_event, folderPath: string) => {
   const normalized = await assertReadable(folderPath)
