@@ -1,7 +1,4 @@
 {
-  "build": 4,
-  "notes": [
-    "iPhone HEIC photos now show, search and match duplicates",
-    "BMP pictures now readable too"
-  ]
+  "build": 5,
+  "notes": ["Adds a Photo Dupe Cleaner shortcut to your Desktop and Start menu"]
 }

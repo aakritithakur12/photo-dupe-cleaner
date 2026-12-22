@@ -9,6 +9,10 @@ cd /d "%~2"
 title Photo Dupe Cleaner
 if exist ".restart" del ".restart"
 
+rem Put "Photo Dupe Cleaner" on the Desktop and in the Start menu so it is easy to find
+set "PDC_DIR=%CD%"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$s=New-Object -ComObject WScript.Shell; foreach($d in @([Environment]::GetFolderPath('Desktop'),[Environment]::GetFolderPath('Programs'))){ if($d){ $l=$s.CreateShortcut((Join-Path $d 'Photo Dupe Cleaner.lnk')); $l.TargetPath=(Join-Path $env:PDC_DIR 'Start Photo Dupe Cleaner.bat'); $l.WorkingDirectory=$env:PDC_DIR; $l.WindowStyle=7; $l.Description='Find duplicate photos and search your photos'; $l.Save() } }" >nul 2>nul
+
 :start
 set "OLDHEAD="
 set "NEWHEAD="
