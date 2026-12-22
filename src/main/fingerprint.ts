@@ -93,7 +93,7 @@ export async function computeImageFingerprints(
   const original = await readFile(filePath)
   const sha256 = createHash('sha256').update(original).digest('hex')
   let { width, height } = await readDimensionsFallback(filePath, original)
-  let fileBuffer = original
+  let fileBuffer: Buffer = original
 
   // Sharp can't decode HEIC or BMP on Windows - decode those another way so
   // look-alike matching works too (not just exact copies)

@@ -12,6 +12,13 @@ import type {
   OrganizeProgress,
   OrganizeResult,
   DeleteProgress,
+  FaceBox,
+  FaceScanDone,
+  FaceScanOptions,
+  FaceScanResult,
+  FaceScanStatus,
+  PersonPhoto,
+  PersonSummary,
   PhotoSearchCopyOptions,
   PhotoSearchCopyResult,
   PhotoSearchDone,
@@ -103,6 +110,36 @@ const api = {
   },
   copySearchMatches: (options: PhotoSearchCopyOptions): Promise<PhotoSearchCopyResult> =>
     ipcRenderer.invoke('copy-search-matches', options),
+  scanFaces: (options: FaceScanOptions): Promise<FaceScanResult> => ipcRenderer.invoke('scan-faces', options),
+  cancelFaces: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('cancel-faces'),
+  facesStatus: (): Promise<FaceScanStatus> => ipcRenderer.invoke('faces-status'),
+  onFacesProgress: (cb: (p: PhotoSearchProgress) => void): (() => void) => {
+    const listener = (_: Electron.IpcRendererEvent, p: PhotoSearchProgress): void => cb(p)
+    ipcRenderer.on('faces-progress', listener)
+    return () => ipcRenderer.removeListener('faces-progress', listener)
+  },
+  onFacesPartial: (cb: (r: FaceScanResult) => void): (() => void) => {
+    const listener = (_: Electron.IpcRendererEvent, r: FaceScanResult): void => cb(r)
+    ipcRenderer.on('faces-partial', listener)
+    return () => ipcRenderer.removeListener('faces-partial', listener)
+  },
+  onFacesDone: (cb: (d: FaceScanDone) => void): (() => void) => {
+    const listener = (_: Electron.IpcRendererEvent, d: FaceScanDone): void => cb(d)
+    ipcRenderer.on('faces-done', listener)
+    return () => ipcRenderer.removeListener('faces-done', listener)
+  },
+  peopleList: (folders: string[]): Promise<PersonSummary[]> => ipcRenderer.invoke('people-list', folders),
+  personPhotos: (id: number, folders: string[]): Promise<PersonPhoto[]> =>
+    ipcRenderer.invoke('person-photos', id, folders),
+  renamePerson: (id: number, name: string): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('person-rename', id, name),
+  hidePerson: (id: number, hidden = true): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('person-hide', id, hidden),
+  mergePeople: (ids: number[]): Promise<{ id: number | null }> => ipcRenderer.invoke('people-merge', ids),
+  rejectFaces: (id: number, keys: string[]): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('person-reject', id, keys),
+  faceCrop: (filePath: string, box: FaceBox): Promise<string | null> =>
+    ipcRenderer.invoke('face-crop', filePath, box),
   photoDates: (paths: string[]): Promise<Record<string, number | null>> =>
     ipcRenderer.invoke('photo-dates', paths),
   selectSearchDestination: (): Promise<string | null> =>

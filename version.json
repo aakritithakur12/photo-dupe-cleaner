@@ -1,4 +1,7 @@
 {
-  "build": 5,
-  "notes": ["Adds a Photo Dupe Cleaner shortcut to your Desktop and Start menu"]
+  "build": 6,
+  "notes": [
+    "New People tab: everyone in your photos, grouped by face",
+    "When filter: last N days/months/years or between two dates (Search and People)"
+  ]
 }

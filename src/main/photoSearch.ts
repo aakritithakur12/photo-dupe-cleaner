@@ -250,7 +250,7 @@ export class SearchIndex {
 /* Listing + decoding                                                  */
 /* ------------------------------------------------------------------ */
 
-type ListedPhoto = { path: string; size: number; mtimeMs: number }
+export type ListedPhoto = { path: string; size: number; mtimeMs: number }
 
 /** Session cache so a second search in the same folders skips the folder walk. */
 const listingCache = new Map<string, ListedPhoto[]>()
@@ -302,7 +302,7 @@ async function saveListing(dir: string, key: string, photos: ListedPhoto[]): Pro
   }
 }
 
-function dirKey(p: string): string {
+export function dirKey(p: string): string {
   const r = path.resolve(p)
   return process.platform === 'win32' ? r.toLowerCase() : r
 }
@@ -351,7 +351,7 @@ async function listPhotos(
 
 const DECODE_EDGE = 256
 
-async function toRgb(input: string | Buffer): Promise<DecodedImage> {
+export async function toRgb(input: string | Buffer): Promise<DecodedImage> {
   const { data, info } = await sharp(input, {
     failOn: 'none',
     animated: false,
@@ -405,6 +405,57 @@ export async function decodeForSearch(filePath: string): Promise<DecodedImage | 
 /* ------------------------------------------------------------------ */
 /* Search                                                              */
 /* ------------------------------------------------------------------ */
+
+/** Every photo in these folders (cached in memory and on disk between runs). */
+export async function getPhotoListing(
+  options: { folders: string[]; refresh?: boolean },
+  deps: {
+    onProgress: (p: PhotoSearchProgress) => void
+    isCancelled: () => boolean
+    listingDir?: string
+    skipDirs?: string[]
+  }
+): Promise<ListedPhoto[]> {
+  const { onProgress, isCancelled } = deps
+  // Skip app-made folders only when they sit inside what's being searched -
+  // searching such a folder directly (or one inside it) still works.
+  const roots = options.folders.map(dirKey)
+  const skipDirs = (deps.skipDirs ?? []).filter((d) => {
+    const k = dirKey(d)
+    return !roots.some((r) => r === k || r.startsWith(k + path.sep))
+  })
+  const key = foldersKey(options.folders)
+  let photos = options.refresh ? undefined : listingCache.get(key)
+  if (!photos && !options.refresh && deps.listingDir) {
+    photos = (await loadListing(deps.listingDir, key)) ?? undefined
+    if (photos) listingCache.set(key, photos)
+  }
+  if (!photos) {
+    onProgress({ phase: 'listing', done: 0, total: 0, message: 'Looking through your folders…' })
+    photos = await listPhotos(
+      options.folders,
+      (n) =>
+        onProgress({
+          phase: 'listing',
+          done: n,
+          total: 0,
+          message: `Found ${n.toLocaleString()} photos so far…`
+        }),
+      isCancelled,
+      new Set(skipDirs.map(dirKey))
+    )
+    if (!isCancelled()) {
+      listingCache.set(key, photos)
+      if (deps.listingDir) await saveListing(deps.listingDir, key, photos)
+    }
+  }
+  const skip = skipDirs.map((d) => dirKey(d) + path.sep)
+  const allPhotos = skip.length
+    ? photos.filter((p) => !skip.some((d) => dirKey(p.path).startsWith(d)))
+    : photos
+
+  return allPhotos
+}
 
 export interface SearchDeps {
   getEmbedder: (onProgress: (p: PhotoSearchProgress) => void) => Promise<Embedder>
@@ -501,42 +552,7 @@ export async function searchPhotos(
   }
 
   // 2) Which photos are in these folders?
-  // Skip app-made folders only when they sit inside what's being searched -
-  // searching such a folder directly (or one inside it) still works.
-  const roots = options.folders.map(dirKey)
-  const skipDirs = (deps.skipDirs ?? []).filter((d) => {
-    const k = dirKey(d)
-    return !roots.some((r) => r === k || r.startsWith(k + path.sep))
-  })
-  const key = foldersKey(options.folders)
-  let photos = options.refresh ? undefined : listingCache.get(key)
-  if (!photos && !options.refresh && deps.listingDir) {
-    photos = (await loadListing(deps.listingDir, key)) ?? undefined
-    if (photos) listingCache.set(key, photos)
-  }
-  if (!photos) {
-    onProgress({ phase: 'listing', done: 0, total: 0, message: 'Looking through your folders…' })
-    photos = await listPhotos(
-      options.folders,
-      (n) =>
-        onProgress({
-          phase: 'listing',
-          done: n,
-          total: 0,
-          message: `Found ${n.toLocaleString()} photos so far…`
-        }),
-      isCancelled,
-      new Set(skipDirs.map(dirKey))
-    )
-    if (!isCancelled()) {
-      listingCache.set(key, photos)
-      if (deps.listingDir) await saveListing(deps.listingDir, key, photos)
-    }
-  }
-  const skip = skipDirs.map((d) => dirKey(d) + path.sep)
-  const allPhotos = skip.length
-    ? photos.filter((p) => !skip.some((d) => dirKey(p.path).startsWith(d)))
-    : photos
+  const allPhotos = await getPhotoListing(options, deps)
 
   // "More like this": the photo's own fingerprint is what we look for
   if (likePath) {

@@ -17,6 +17,8 @@ import {
   suggestFolderName
 } from '../../shared/photoSearchText'
 import Thumb from './Thumb'
+import DateRangePicker from './DateRangePicker'
+import { type DateRange, ANY_TIME, describeRange, inRange } from '../../shared/dateRange'
 
 const SUGGESTIONS = ['Flowers', 'Apples', 'Dogs', 'Cats', 'Sunsets', 'Beach', 'Food', 'Snow', 'Cars', 'Birthday cake']
 const PAGE = 120
@@ -129,7 +131,7 @@ export default function SearchPanel(): JSX.Element {
     const v = localStorage.getItem(SORT_KEY)
     return v === 'newest' || v === 'oldest' ? v : 'best'
   })
-  const [year, setYear] = useState<number | null>(null)
+  const [when, setWhen] = useState<DateRange>(ANY_TIME)
   const [putMode, setPutMode] = useState<PutMode>(() =>
     localStorage.getItem(MODE_KEY) === 'move' ? 'move' : 'copy'
   )
@@ -327,19 +329,17 @@ export default function SearchPanel(): JSX.Element {
   /** ...and the Strong / Good / Possible filter, year and sort order */
   const visible = useMemo(() => {
     let list = passing.filter((h) => kinds.has(matchStrength(h.score, searchKind)))
-    if (year != null) {
-      list = list.filter((h) => {
-        const ms = dates.get(h.path) ?? h.mtimeMs
-        return !!ms && new Date(ms).getFullYear() === year
-      })
+    if (when.kind !== 'any') {
+      const now = new Date()
+      list = list.filter((h) => inRange(dates.get(h.path) ?? h.mtimeMs, when, now))
     }
     if (sortBy !== 'best') {
       const t = (h: PhotoSearchHit): number => dates.get(h.path) ?? h.mtimeMs ?? 0
       list = [...list].sort((a, b) => (sortBy === 'newest' ? t(b) - t(a) : t(a) - t(b)))
     }
     return list
-  }, [passing, kinds, searchKind, year, sortBy, dates])
-  const hiddenByYear = year != null && !visible.length && passing.some((h) => kinds.has(strengthOf(h)))
+  }, [passing, kinds, searchKind, when, sortBy, dates])
+  const hiddenByWhen = when.kind !== 'any' && !visible.length && passing.some((h) => kinds.has(strengthOf(h)))
 
   function changeSort(v: SortBy): void {
     setSortBy(v)
@@ -398,11 +398,7 @@ export default function SearchPanel(): JSX.Element {
   const selectedBytes = useMemo(() => selected.reduce((s, h) => s + h.size, 0), [selected])
   const effectiveFolderName = safeFolderName(folderName || suggestFolderName(query))
 
-  useEffect(() => setShown(PAGE), [threshold, result, year, sortBy])
-  // A year with no matches left (new search) falls back to "Any year"
-  useEffect(() => {
-    if (year != null && !busy && result && !years.some(([y]) => y === year)) setYear(null)
-  }, [years, year, busy, result])
+  useEffect(() => setShown(PAGE), [threshold, result, when, sortBy])
 
   async function addFolders(): Promise<void> {
     const picked = await window.dupeApi.selectFolders()
@@ -455,7 +451,6 @@ export default function SearchPanel(): JSX.Element {
     setLastCopy(null)
     setResult(null)
     setUnticked(new Set())
-    setYear(null)
     announce(
       likePath
         ? `Looking for photos like ${fileNameOf(likePath)}… matches show up as they're found.`
@@ -887,12 +882,13 @@ export default function SearchPanel(): JSX.Element {
                 </p>
               </div>
             </div>
-          ) : hiddenByYear ? (
+          ) : hiddenByWhen ? (
             <div className="empty-state">
               <div className="search-empty">
-                <h3>No matches from {year}</h3>
-                <button className="btn" onClick={() => setYear(null)}>
-                  Show every year
+                <h3>No matches from {describeRange(when)}</h3>
+                <p>There are matches from other times.</p>
+                <button className="btn" onClick={() => setWhen(ANY_TIME)}>
+                  Show any time
                 </button>
               </div>
             </div>
@@ -957,21 +953,7 @@ export default function SearchPanel(): JSX.Element {
                   <option value="newest">Newest first</option>
                   <option value="oldest">Oldest first</option>
                 </select>
-                {years.length > 1 || year != null ? (
-                  <select
-                    className="search-select"
-                    aria-label="Year"
-                    value={year ?? ''}
-                    onChange={(e) => setYear(e.target.value ? Number(e.target.value) : null)}
-                  >
-                    <option value="">Any year</option>
-                    {years.map(([y, n]) => (
-                      <option key={y} value={y}>
-                        {y} ({n.toLocaleString()})
-                      </option>
-                    ))}
-                  </select>
-                ) : null}
+                <DateRangePicker value={when} onChange={setWhen} years={years} />
                 <span className="search-legend" role="group" aria-label="Show matches">
                   <span className="search-legend-label">Show</span>
                   {ALL_KINDS.map((k) => (

@@ -16,6 +16,7 @@ Inspired by the image mode workflow in Duplicate Cleaner Pro: perceptual matchin
 - Deletes go to the Windows Recycle Bin
 - Fingerprint cache for unchanged files on re-scan
 - **Search** photos by what's in them ("apples", "flowers", "a red car") and copy the matches into a new folder. Runs on-device with CLIP. The first search in a folder fingerprints each photo once, so later searches are instant. Originals are never moved.
+- **People**: finds faces and groups each person together (on-device, face-api). Name people, merge duplicates, take out wrong matches, and copy or move someone's photos from any time range ("last 3 months", between two dates, a year).
 
 ## Updates
 

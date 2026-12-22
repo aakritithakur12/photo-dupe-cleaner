@@ -2327,3 +2327,177 @@ button {
   opacity: 0.5;
   cursor: default;
 }
+
+/* When picker */
+.when-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.search-select.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: #0958a8;
+}
+
+.when-extra {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.when-number,
+.when-date {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 4px 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  background: white;
+}
+
+.when-number {
+  width: 56px;
+}
+
+/* People */
+.people-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 12px;
+}
+
+.person-card {
+  position: relative;
+  background: white;
+  border: 2px solid var(--line);
+  border-radius: var(--radius);
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.person-card:hover {
+  border-color: var(--accent);
+}
+
+.person-card.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.person-pick {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 1;
+  opacity: 0.35;
+  transition: opacity 0.12s ease;
+}
+
+.person-card:hover .person-pick,
+.person-card.selected .person-pick {
+  opacity: 1;
+}
+
+.person-pick input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.person-open {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  padding: 16px 10px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  color: var(--text);
+}
+
+.face-crop {
+  display: inline-block;
+  flex-shrink: 0;
+  border-radius: 50%;
+  overflow: hidden;
+  background: #e4e9ef;
+  box-shadow: 0 1px 3px rgba(16, 24, 40, 0.18);
+}
+
+.face-crop img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.face-crop-blank {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  color: var(--muted);
+  font-weight: 700;
+}
+
+.person-name {
+  font-size: 13px;
+  font-weight: 700;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.person-name.unnamed {
+  color: var(--accent);
+  font-weight: 650;
+}
+
+.person-count {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.people-back {
+  padding: 5px 10px;
+  font-size: 12px;
+}
+
+.people-name-input {
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 5px 8px;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text);
+  background: transparent;
+  width: 220px;
+}
+
+.people-name-input:hover,
+.people-name-input:focus {
+  border-color: var(--line);
+  background: white;
+  outline: 0;
+}
+
+.people-name-input::placeholder {
+  color: var(--accent);
+  font-weight: 650;
+}
+
+.people-hide {
+  margin-left: auto;
+  padding: 5px 10px;
+  font-size: 12px;
+}

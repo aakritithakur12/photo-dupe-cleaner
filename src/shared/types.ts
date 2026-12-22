@@ -415,6 +415,8 @@ export interface PhotoSearchCopyOptions {
   folderName: string
   /** 'move' takes the photos out of where they were. Default 'copy'. */
   mode?: 'copy' | 'move'
+  /** Shown in History, e.g. "People: Sam" (default "Search: <folder name>") */
+  note?: string
 }
 
 export interface PhotoSearchCopyResult {
@@ -426,6 +428,59 @@ export interface PhotoSearchCopyResult {
   /** Photos that are no longer where they were (moved) */
   moved?: string[]
   failed: { path: string; error: string }[]
+}
+
+/* ---------- People (faces) ---------- */
+
+/** x, y, width, height as fractions (0-1) of the photo, the right way up */
+export type FaceBox = [number, number, number, number]
+
+export interface FaceScanOptions {
+  folders: string[]
+  refresh?: boolean
+  runId?: string
+}
+
+export interface PersonSummary {
+  id: number
+  name?: string
+  photoCount: number
+  /** Best face to show for this person */
+  cover: { path: string; box: FaceBox }
+  latestMs: number
+}
+
+export interface PersonPhoto {
+  path: string
+  fileName: string
+  size: number
+  mtimeMs: number
+  box: FaceBox
+  /** This person's face(s) in the photo - used for "Not this person" */
+  faceKeys: string[]
+}
+
+export interface FaceScanResult {
+  people: PersonSummary[]
+  photosScanned: number
+  totalPhotos: number
+  facesFound: number
+  unreadable: number
+  newlyScanned: number
+  cancelled: boolean
+  durationMs: number
+  runId?: string
+}
+
+export interface FaceScanDone {
+  runId?: string
+  result?: FaceScanResult
+  error?: string
+}
+
+export interface FaceScanStatus {
+  running: boolean
+  options?: FaceScanOptions
 }
 
 /** Self-update (git checkouts only) */

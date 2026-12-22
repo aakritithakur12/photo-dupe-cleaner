@@ -25,8 +25,22 @@ import {
   searchPhotos,
   SearchIndex,
   clearSavedListings,
-  readTakenDates
+  readTakenDates,
+  getPhotoListing
 } from './photoSearch'
+import {
+  FaceIndex,
+  PeopleStore,
+  faceDescOf,
+  makeFaceCrop,
+  personPhotos,
+  scanFaces,
+  summarizePeople,
+  type FaceDetector
+} from './faces'
+import { FACE_MODEL_ID } from './faceModel'
+import { startFaceWorker } from './faceClient'
+import faceWorkerPath from './faceWorker?modulePath'
 import { loadClipEmbedder } from './clipEmbedder'
 import {
   checkForUpdates,
@@ -37,6 +51,9 @@ import {
 } from './updater'
 import type {
   ActivityInput,
+  FaceBox,
+  FaceScanOptions,
+  FaceScanResult,
   CleanupOptions,
   PhotoSearchCopyOptions,
   PhotoSearchOptions,
@@ -300,10 +317,159 @@ ipcMain.handle('copy-search-matches', async (_event, options: PhotoSearchCopyOpt
     succeeded: result.copied,
     failed: result.failed.length,
     destination: result.folder,
-    note: `Search: ${options.folderName}`
+    note: options.note ?? `Search: ${options.folderName}`
   })
   mainWindow?.webContents.send('activity-updated')
   return result
+})
+
+/* ---------- People (faces) ---------- */
+
+const facesDir = (): string => join(app.getPath('userData'), 'faces')
+let faceIndex: FaceIndex | null = null
+let peopleStore: PeopleStore | null = null
+let faceDetector: Promise<FaceDetector> | null = null
+let faceCancel = false
+let currentFaceScan: { options: FaceScanOptions; promise: Promise<FaceScanResult> } | null = null
+
+async function getFaceIndex(): Promise<FaceIndex> {
+  if (!faceIndex) {
+    faceIndex = new FaceIndex(facesDir(), FACE_MODEL_ID)
+    await faceIndex.load()
+  }
+  return faceIndex
+}
+
+async function getPeopleStore(): Promise<PeopleStore> {
+  if (!peopleStore) {
+    peopleStore = new PeopleStore(facesDir(), FACE_MODEL_ID)
+    await peopleStore.load()
+  }
+  return peopleStore
+}
+
+function getFaceDetector(): Promise<FaceDetector> {
+  if (!faceDetector) {
+    faceDetector = startFaceWorker(faceWorkerPath).catch((error) => {
+      faceDetector = null
+      throw error
+    })
+  }
+  return faceDetector
+}
+
+async function listingFor(folders: string[]) {
+  const searchDir = join(app.getPath('userData'), 'photo-search')
+  return getPhotoListing(
+    { folders },
+    {
+      onProgress: (p) => mainWindow?.webContents.send('faces-progress', p),
+      isCancelled: () => false,
+      listingDir: searchDir,
+      skipDirs: await loadCreatedFolders(searchDir)
+    }
+  )
+}
+
+ipcMain.handle('scan-faces', async (_event, options: FaceScanOptions) => {
+  if (currentFaceScan) {
+    faceCancel = true
+    await currentFaceScan.promise.catch(() => undefined)
+  }
+  faceCancel = false
+  const blocker = powerSaveBlocker.start('prevent-app-suspension')
+  const searchDir = join(app.getPath('userData'), 'photo-search')
+  const promise = (async () =>
+    scanFaces(options, {
+      getDetector: getFaceDetector,
+      getIndex: getFaceIndex,
+      getPeople: getPeopleStore,
+      listingDir: searchDir,
+      skipDirs: await loadCreatedFolders(searchDir),
+      onProgress: (p) => mainWindow?.webContents.send('faces-progress', p),
+      onPartial: (r) => mainWindow?.webContents.send('faces-partial', r),
+      isCancelled: () => faceCancel
+    }))()
+  currentFaceScan = { options, promise }
+  try {
+    const result = await promise
+    mainWindow?.webContents.send('faces-done', { runId: options.runId, result })
+    return result
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    mainWindow?.webContents.send('faces-done', { runId: options.runId, error: message })
+    throw error
+  } finally {
+    if (powerSaveBlocker.isStarted(blocker)) powerSaveBlocker.stop(blocker)
+    if (currentFaceScan?.promise === promise) {
+      currentFaceScan = null
+      faceCancel = false
+    }
+  }
+})
+
+ipcMain.handle('faces-status', () => ({ running: !!currentFaceScan, options: currentFaceScan?.options }))
+
+ipcMain.handle('cancel-faces', () => {
+  if (currentFaceScan) faceCancel = true
+  return { ok: !!currentFaceScan }
+})
+
+ipcMain.handle('people-list', async (_event, folders: string[]) => {
+  if (!folders?.length) return []
+  const [photos, index, people] = await Promise.all([listingFor(folders), getFaceIndex(), getPeopleStore()])
+  return summarizePeople(photos, index, people)
+})
+
+ipcMain.handle('person-photos', async (_event, id: number, folders: string[]) => {
+  const [photos, index, people] = await Promise.all([listingFor(folders), getFaceIndex(), getPeopleStore()])
+  return personPhotos(id, photos, index, people)
+})
+
+ipcMain.handle('person-rename', async (_event, id: number, name: string) => {
+  const people = await getPeopleStore()
+  people.rename(id, String(name ?? ''))
+  await people.save()
+  return { ok: true }
+})
+
+ipcMain.handle('person-hide', async (_event, id: number, hidden = true) => {
+  const people = await getPeopleStore()
+  people.setHidden(id, !!hidden)
+  await people.save()
+  return { ok: true }
+})
+
+ipcMain.handle('people-merge', async (_event, ids: number[]) => {
+  const [index, people] = await Promise.all([getFaceIndex(), getPeopleStore()])
+  const id = people.merge(ids, faceDescOf(index))
+  await people.save()
+  return { id }
+})
+
+ipcMain.handle('person-reject', async (_event, id: number, keys: string[]) => {
+  const [index, people] = await Promise.all([getFaceIndex(), getPeopleStore()])
+  people.reject(id, keys, faceDescOf(index))
+  await people.save()
+  return { ok: true }
+})
+
+const faceCropCache = new Map<string, string>()
+ipcMain.handle('face-crop', async (_event, filePath: string, box: FaceBox) => {
+  const key = `${filePath}|${box.join(',')}`
+  const hit = faceCropCache.get(key)
+  if (hit) return hit
+  try {
+    const normalized = await assertReadable(filePath)
+    const data = await makeFaceCrop(normalized, box)
+    if (!data) return null
+    const url = `data:image/jpeg;base64,${data.toString('base64')}`
+    if (faceCropCache.size > 2000) faceCropCache.clear()
+    faceCropCache.set(key, url)
+    return url
+  } catch {
+    return null
+  }
 })
 
 ipcMain.handle('photo-dates', async (_event, paths: string[]) =>

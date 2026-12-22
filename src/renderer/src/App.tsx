@@ -14,6 +14,7 @@ import CleanupPanel from './CleanupPanel'
 import CleanSortPanel from './CleanSortPanel'
 import ScreenshotsPanel from './ScreenshotsPanel'
 import SearchPanel from './SearchPanel'
+import PeoplePanel from './PeoplePanel'
 import UpdateButton from './UpdateButton'
 import Thumb from './Thumb'
 import { isScanLocked, releaseScan, tryAcquireScan } from './scanGate'
@@ -121,7 +122,7 @@ const defaultOptions: Omit<ScanOptions, 'folders'> = {
 
 export default function App(): JSX.Element {
   const [appMode, setAppMode] = useState<
-    'tidy' | 'dupes' | 'cleanup' | 'screenshots' | 'search' | 'activity'
+    'tidy' | 'dupes' | 'cleanup' | 'screenshots' | 'search' | 'people' | 'activity'
   >('tidy')
   const [folders, setFolders] = useState<string[]>(() => {
     try {
@@ -732,6 +733,13 @@ export default function App(): JSX.Element {
               Search
             </button>
             <button
+              className={`mode-btn${appMode === 'people' ? ' active' : ''}`}
+              data-tour="tour-people"
+              onClick={() => setAppMode('people')}
+            >
+              People
+            </button>
+            <button
               className={`mode-btn${appMode === 'activity' ? ' active' : ''}`}
               data-tour="tour-activity"
               onClick={() => setAppMode('activity')}
@@ -750,7 +758,9 @@ export default function App(): JSX.Element {
                     ? 'Screenshots and photos with no place info'
                     : appMode === 'search'
                       ? 'Find photos by what’s in them, then copy them to a new folder'
-                      : 'What you cleaned or sorted before'}
+                      : appMode === 'people'
+                        ? 'Everyone in your photos - pick a person and a time, then copy their photos'
+                        : 'What you cleaned or sorted before'}
           </p>
         </div>
         {appMode === 'dupes' ? (
@@ -799,6 +809,12 @@ export default function App(): JSX.Element {
           aria-hidden={appMode !== 'search'}
         >
           <SearchPanel />
+        </div>
+        <div
+          className={`mode-pane${appMode === 'people' ? ' active' : ''}`}
+          aria-hidden={appMode !== 'people'}
+        >
+          <PeoplePanel />
         </div>
         <div
           className={`mode-pane${appMode === 'activity' ? ' active' : ''}`}
